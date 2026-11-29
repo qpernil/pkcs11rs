@@ -10,7 +10,7 @@ a privileged USB gadget supervisor; protocol traffic goes directly to workers.
 Optional named software slots provide general-purpose software cryptography;
 embedded virtual YubiKeys instead emulate YubiKey applets and protocol state.
 Both paths use host software rather than hardware-protected private keys.
-Shared software-key-core provides cryptography and durable-state helpers.
+The software-key-core repository contains separate cryptography and durable-state crates.
 Local platform credentials can use Secure Enclave or TPM-protected keys for YubiHSM
 authentication on supported platforms.
 The platform key stores also support SCP11a/c host credentials.
@@ -118,8 +118,8 @@ resource control. The accompanying architecture document lists all components.</
 <rect x="60" y="900" width="450" height="170" rx="18" fill="#ffffff" stroke="#dbe3ee"/>
 <rect x="61" y="922" width="5" height="126" rx="2" fill="#7c3aed"/>
 <text x="84" y="938" font-size="25" fill="#0f172a" font-weight="700">software-key-core</text>
-<text x="84" y="970" font-size="18" fill="#475569" font-weight="400">RSA · EC · EdDSA · AES · ML-DSA · ML-KEM</text>
-<text x="84" y="998" font-size="18" fill="#475569" font-weight="400">X.509 &amp; durable-state helpers</text>
+<text x="84" y="970" font-size="18" fill="#475569" font-weight="400">Cryptography &amp; X.509: software-key-core</text>
+<text x="84" y="998" font-size="18" fill="#475569" font-weight="400">Locking &amp; persistence: durable-state</text>
 <text x="84" y="1026" font-size="18" fill="#475569" font-weight="400">Consumers: provider, platform credentials,</text>
 <text x="84" y="1054" font-size="18" fill="#475569" font-weight="400">virtual YubiKey and YubiHSM cores</text>
 </a>

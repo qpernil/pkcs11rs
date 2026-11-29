@@ -75,7 +75,7 @@ a privileged USB gadget supervisor; protocol traffic goes directly to workers.
 Optional named software slots provide general-purpose software cryptography;
 embedded virtual YubiKeys instead emulate YubiKey applets and protocol state.
 Both paths use host software rather than hardware-protected private keys.
-Shared software-key-core provides cryptography and durable-state helpers.
+The software-key-core repository contains separate cryptography and durable-state crates.
 Local platform credentials can use Secure Enclave or TPM-protected keys for YubiHSM
 authentication on supported platforms.
 The platform key stores also support SCP11a/c host credentials.
@@ -164,8 +164,8 @@ card(1220, 950, 520, 125, 'usb-gadget-supervisor', [
     'Unprivileged workers own protocol traffic',
 ], '#b45309', repo('usb-gadget-supervisor'))
 card(60, 900, 450, 170, 'software-key-core', [
-    'RSA · EC · EdDSA · AES · ML-DSA · ML-KEM',
-    'X.509 & durable-state helpers',
+    'Cryptography & X.509: software-key-core',
+    'Locking & persistence: durable-state',
     'Consumers: provider, platform credentials,',
     'virtual YubiKey and YubiHSM cores',
 ], '#7c3aed', repo('software-key-core'))

@@ -704,6 +704,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "durable-state"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "ecdsa"
 version = "0.17.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2378,7 +2385,6 @@ dependencies = [
  "hkdf",
  "hmac",
  "k256",
- "libc",
  "ml-dsa",
  "ml-kem",
  "module-lattice",
@@ -2814,6 +2820,7 @@ dependencies = [
  "ciborium",
  "const-oid",
  "der",
+ "durable-state",
  "getrandom 0.4.3",
  "serde",
  "software-key-core",
@@ -2829,6 +2836,7 @@ version = "0.1.0"
 dependencies = [
  "const-oid",
  "der",
+ "durable-state",
  "getrandom 0.4.3",
  "minicbor",
  "software-key-core",

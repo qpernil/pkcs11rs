@@ -420,7 +420,8 @@ pins, vendored dependencies, and non-Cargo projects require separate upstream re
 
 The first-party `software-key-core`, `virtual-yubikey-core`, and
 `virtual-yubihsm-core` crates are sibling path dependencies. Keep all four working repositories in the same
-parent directory:
+parent directory. The virtual device cores also depend directly on the
+`durable-state` workspace crate inside `software-key-core/crates/`:
 
 ```text
 works/
