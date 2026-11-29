@@ -68,10 +68,11 @@ resource control. The accompanying architecture document lists all components.</
 <text x="102" y="635" font-size="18" fill="#0f766e" font-weight="700">Optional embedded virtual-yubikey-core</text>
 <text x="102" y="663" font-size="18" fill="#475569" font-weight="400">YubiKey applets, protocols &amp; persistent state</text>
 <text x="102" y="691" font-size="18" fill="#475569" font-weight="400">In process; no USB or supervisor needed</text>
-<rect x="84" y="740" width="402" height="102" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
+<rect x="84" y="740" width="402" height="118" rx="10" fill="#eff6ff" stroke="#bfdbfe"/>
 <text x="102" y="769" font-size="18" fill="#1d4ed8" font-weight="700">Local workspace components</text>
-<text x="102" y="798" font-size="18" fill="#475569" font-weight="400">platform-credential · yubihsm-auth-client</text>
-<text x="102" y="824" font-size="18" fill="#475569" font-weight="400">pkcs11rs-local-hardware · pkcs11rs-tool</text>
+<text x="102" y="794" font-size="18" fill="#475569" font-weight="400">platform-credential · yubihsm-auth-client</text>
+<text x="102" y="820" font-size="18" fill="#475569" font-weight="400">pkcs11rs-local-hardware · pkcs11rs-tool</text>
+<text x="102" y="846" font-size="18" fill="#475569" font-weight="400">pinentry-client</text>
 <a href="https://github.com/qpernil/pkcs11rs/blob/master/docs/platform.md" target="_blank">
 <rect x="1220" y="790" width="520" height="115" rx="18" fill="#ffffff" stroke="#dbe3ee"/>
 <rect x="1221" y="812" width="5" height="71" rx="2" fill="#7c3aed"/>

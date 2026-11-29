@@ -1652,6 +1652,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c938015719552d665fd0553b90d96cd7ff58e83e4c061ca99e6bb78865a72752"
 
 [[package]]
+name = "pinentry-client"
+version = "0.1.0"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "pkcs1"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1681,6 +1688,7 @@ dependencies = [
  "objc2-foundation",
  "p256",
  "pcsc",
+ "pinentry-client",
  "pkcs11rs-local-hardware",
  "pkcs8",
  "platform-credential",
@@ -1754,6 +1762,7 @@ dependencies = [
  "der",
  "minicbor",
  "p256",
+ "pinentry-client",
  "pkcs8",
  "platform-credential",
  "rustls",

@@ -56,6 +56,7 @@ See [named software slots](software.md) and
 | `pkcs11rs-local-hardware` | Shared native YubiHSM USB implementation with blocking provider and asynchronous connector frontends. |
 | `platform-credential` | Platform-protected P-256 keys and credential management: Apple Secure Enclave and Windows TPM-backed CNG. Linux native TPM credentials remain [planned](linux-tpm2-plan.md). |
 | `yubihsm-auth-client` | Transport-independent YubiHSM Auth applet protocol client. |
+| `pinentry-client` | Shared blocking Assuan subprocess client for the desktop provider and administration tool; returns zeroizing secret buffers. |
 | `pkcs11rs-tool` | Certificate-bundle authoring/validation and platform-credential management. |
 | iOS examples, integration/conformance tests, and `xtask` | Application integration, validation, and build support. |
 
@@ -177,7 +178,9 @@ explicitly empty PIN. A null PIN reaches the backend as `None`. A backend that
 needs a secret calls the shared protected-prompt helper. Token flags report
 this backend capability when a prompt provider is installed and do not control
 the login path. Desktop builds
-implement the provider with an Assuan pinentry subprocess. The iOS provider is
+implement the provider with the `pinentry-client` workspace crate, which also
+serves `pkcs11rs-tool`. Callers retain executable selection, prompt metadata,
+prompt synchronization, and error mapping. The iOS provider is
 planned as an application callback with the same prompt metadata and
 secret/cancel result; the application presents its native dialog while the
 synchronous PKCS #11 call runs off the UI thread. The current iOS build does not

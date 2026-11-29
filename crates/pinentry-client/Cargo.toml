@@ -1,0 +1,12 @@
+[package]
+name = "pinentry-client"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+description = "Blocking Assuan pinentry client with zeroizing secret results"
+readme = "README.md"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+zeroize = "1.9.2"

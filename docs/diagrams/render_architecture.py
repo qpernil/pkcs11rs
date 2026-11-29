@@ -132,10 +132,11 @@ rect(84, 604, 402, 118, '#f0fdfa', '#99f6e4', 10)
 text(102, 635, 'Optional embedded virtual-yubikey-core', 18, '#0f766e', 700)
 text(102, 663, 'YubiKey applets, protocols & persistent state', 18)
 text(102, 691, 'In process; no USB or supervisor needed', 18)
-rect(84, 740, 402, 102, '#eff6ff', '#bfdbfe', 10)
+rect(84, 740, 402, 118, '#eff6ff', '#bfdbfe', 10)
 text(102, 769, 'Local workspace components', 18, '#1d4ed8', 700)
-text(102, 798, 'platform-credential · yubihsm-auth-client', 18)
-text(102, 824, 'pkcs11rs-local-hardware · pkcs11rs-tool', 18)
+text(102, 794, 'platform-credential · yubihsm-auth-client', 18)
+text(102, 820, 'pkcs11rs-local-hardware · pkcs11rs-tool', 18)
+text(102, 846, 'pinentry-client', 18)
 
 card(1220, 790, 520, 115, 'Secure Enclave / TPM 2.0', [
     'Protected keys for device authentication',

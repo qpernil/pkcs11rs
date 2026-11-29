@@ -118,7 +118,9 @@ the PEM CA file supplied directly to `pkcs11rs-connector`. See
 
 The identity purposes require `--key` naming a canonical password-encrypted
 PKCS #8 DER file. The tool obtains its password from the executable configured
-by `PKCS11RS_PINENTRY`, exactly as the provider does:
+by `PKCS11RS_PINENTRY`. Both the tool and desktop provider use the shared
+[`pinentry-client`](../crates/pinentry-client/README.md) workspace crate; each
+caller supplies its own configuration and prompt metadata:
 
 ```sh
 export PKCS11RS_PINENTRY=pinentry

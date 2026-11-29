@@ -5,7 +5,7 @@ use std::{ffi::OsString, sync::Mutex};
 use zeroize::Zeroizing;
 
 #[cfg(not(target_os = "ios"))]
-pub(crate) use crate::pinentry_client::Prompt;
+pub(crate) use pinentry_client::Prompt;
 
 #[cfg(target_os = "ios")]
 pub(crate) struct Prompt<'a> {
@@ -73,12 +73,12 @@ impl Pinentry {
             program,
             prompt.label
         );
-        let result = crate::pinentry_client::request(&program, prompt, std::env::var_os("GPG_TTY"))
+        let result = pinentry_client::request(&program, prompt, std::env::var_os("GPG_TTY"))
             .map_err(|error| match error {
-                crate::pinentry_client::Error::Io(error) => Error::from(error),
-                crate::pinentry_client::Error::Cancelled => Error::from(CKR_CANCEL),
-                crate::pinentry_client::Error::InvalidSecret => Error::from(CKR_PIN_INVALID),
-                crate::pinentry_client::Error::Protocol => Error::from(CKR_FUNCTION_FAILED),
+                pinentry_client::Error::Io(error) => Error::from(error),
+                pinentry_client::Error::Cancelled => Error::from(CKR_CANCEL),
+                pinentry_client::Error::InvalidSecret => Error::from(CKR_PIN_INVALID),
+                pinentry_client::Error::Protocol => Error::from(CKR_FUNCTION_FAILED),
             });
         match &result {
             Ok(_) => log!(2, "Pinentry returned a password"),

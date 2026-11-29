@@ -445,8 +445,9 @@ provider-specific adapters.
 cargo build --locked
 ```
 
-The root workspace's default members are the provider, the connector, and the
-certificate-bundle authoring utility. Ordinary provider builds produce only the
+The root workspace's default members include the provider, connector,
+certificate-bundle authoring utility, and supporting library crates, including
+`pinentry-client`. Ordinary provider builds produce only the
 shared PKCS #11 module; the iOS build task explicitly requests a static library.
 Typical output paths are:
 
@@ -1166,8 +1167,9 @@ cargo test --locked --all-features
 ```
 
 These default-workspace commands test the PKCS #11 provider, platform
-credential provider, connector, and `pkcs11rs-tool`. Add `--workspace` to also
-run the internal local-hardware crate's package tests directly.
+credential provider, connector, `pinentry-client`, and `pkcs11rs-tool`. Add
+`--workspace` to also run the internal local-hardware crate's package tests
+directly.
 
 Rust unit-test initialization defaults local hardware discovery to off.
 An explicit JSON `hardware.discovery` setting takes precedence over

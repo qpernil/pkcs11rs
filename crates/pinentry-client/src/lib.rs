@@ -1,3 +1,9 @@
+//! Blocking Assuan client for one secret prompt through a pinentry subprocess.
+//!
+//! Each request starts a fresh process and returns the secret in zeroizing
+//! storage. Callers own executable configuration, prompt wording, authorization,
+//! and application-specific error mapping. The client does not cache secrets.
+
 use std::{
     ffi::{OsStr, OsString},
     fmt,
@@ -8,17 +14,26 @@ use zeroize::Zeroizing;
 
 const MAX_RESPONSE_LINE: usize = 1024 * 1024;
 
-pub(crate) struct Prompt<'a> {
-    pub(crate) title: &'a str,
-    pub(crate) description: &'a str,
-    pub(crate) label: &'a str,
+/// Text displayed by pinentry for one request.
+pub struct Prompt<'a> {
+    /// Dialog or window title.
+    pub title: &'a str,
+    /// Explanation of the operation requiring a secret.
+    pub description: &'a str,
+    /// Label for the secret entry field.
+    pub label: &'a str,
 }
 
+/// Failure to launch pinentry, exchange protocol messages, or obtain a secret.
 #[derive(Debug)]
-pub(crate) enum Error {
+pub enum Error {
+    /// Process creation or pipe I/O failed.
     Io(io::Error),
+    /// The greeting, command acknowledgement, or response was invalid.
     Protocol,
+    /// Pinentry returned an error to the secret request.
     Cancelled,
+    /// The decoded secret was not UTF-8.
     InvalidSecret,
 }
 
@@ -48,7 +63,13 @@ impl From<io::Error> for Error {
     }
 }
 
-pub(crate) fn request(
+/// Start the executable directly and request one UTF-8 secret.
+///
+/// `configured_tty` selects the Unix terminal, defaulting to `/dev/tty`; it is
+/// ignored on other platforms. The current `TERM` is forwarded as a pinentry
+/// option when representable as UTF-8. The child is reaped before this function
+/// returns, including on failure. The caller owns the returned zeroizing buffer.
+pub fn request(
     program: &OsStr,
     prompt: Prompt<'_>,
     configured_tty: Option<OsString>,

@@ -16,8 +16,6 @@ mod certificate_bundle;
 #[path = "../../../src/encrypted_private_key.rs"]
 mod encrypted_private_key;
 mod pinentry;
-#[path = "../../../src/pinentry_client.rs"]
-mod pinentry_client;
 mod validation;
 
 use validation::Purpose;
