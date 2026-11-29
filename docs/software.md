@@ -290,10 +290,13 @@ existing inventory and does not leave an object that a later login cannot load.
 
 ## Durability and concurrency
 
+The shared `durable-state` file-publication helper publishes immutable header
+generations and local object files without overwriting existing entries.
 The private directory and its subdirectories are mode `0700` on Unix; header
 and record files are mode `0600`. New immutable files are written under unique
-temporary names, flushed, atomically published with a hard link, and followed
-by a directory sync. Deletes are also followed by a directory sync. Persistent
+temporary names, flushed, and atomically published with a hard link. Publication
+and deletion sync the containing directory on Unix. Other targets sync file
+contents without the same directory-entry durability guarantee. Persistent
 software-token storage requires a filesystem with hard-link support; local
 NTFS, APFS, and common Linux filesystems are suitable, while removable
 filesystems such as exFAT and network filesystems are not assumed to be.

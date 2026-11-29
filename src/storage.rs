@@ -13,18 +13,13 @@
 //! boundary. FIDO slots can select the local provider through explicit
 //! configuration and restore their canonical backed objects automatically.
 
+use durable_state::{FilePermissions, PublishMode, publish_file, sync_directory};
 use minicbor::{Decoder, Encoder};
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    fmt,
-    fs::{self, File, OpenOptions},
-    io::{self, Write},
+    fmt, fs, io,
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
 };
 
 const OBJECT_DIRECTORY: &str = "objects";
@@ -405,7 +400,6 @@ impl StorageProvider for MemoryStorageProvider {
 pub struct LocalStorageProvider {
     root: PathBuf,
     objects: PathBuf,
-    next_temporary_file: Arc<AtomicU64>,
 }
 
 impl LocalStorageProvider {
@@ -414,11 +408,7 @@ impl LocalStorageProvider {
         let root = root.as_ref().to_path_buf();
         let objects = root.join(OBJECT_DIRECTORY);
         fs::create_dir_all(&objects)?;
-        Ok(Self {
-            root,
-            objects,
-            next_temporary_file: Arc::new(AtomicU64::new(1)),
-        })
+        Ok(Self { root, objects })
     }
 
     /// Return the configured store root.
@@ -473,28 +463,6 @@ impl LocalStorageProvider {
         }
         Ok(())
     }
-
-    fn temporary_file(&self) -> Result<(PathBuf, File), StorageError> {
-        loop {
-            let id = self.next_temporary_file.fetch_add(1, Ordering::Relaxed);
-            let path = self.objects.join(format!(
-                "{TEMPORARY_FILE_PREFIX}{}-{id}{TEMPORARY_FILE_SUFFIX}",
-                std::process::id()
-            ));
-            let mut options = OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            match options.open(&path) {
-                Ok(file) => return Ok((path, file)),
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-                Err(error) => return Err(error.into()),
-            }
-        }
-    }
 }
 
 impl StorageProvider for LocalStorageProvider {
@@ -529,33 +497,26 @@ impl StorageProvider for LocalStorageProvider {
         }
 
         let destination = self.object_path(&reference);
-        let (temporary, mut file) = self.temporary_file()?;
-        let publish = (|| -> Result<(), StorageError> {
-            file.write_all(object)?;
-            file.sync_all()?;
-            drop(file);
-            // A hard link publishes the fully written file without replacing a
-            // concurrently created immutable object at the destination.
-            match fs::hard_link(&temporary, &destination) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-                    let existing = self
-                        .read_verified(&reference)?
-                        .ok_or(StorageError::Conflict)?;
-                    if existing != object {
-                        return Err(StorageError::Conflict);
-                    }
+        match publish_file(
+            &destination,
+            object,
+            PublishMode::CreateNew,
+            FilePermissions::Private,
+        ) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                let existing = self
+                    .read_verified(&reference)?
+                    .ok_or(StorageError::Conflict)?;
+                if existing != object {
+                    return Err(StorageError::Conflict);
                 }
-                Err(error) => return Err(error.into()),
+                // A competing writer may have linked the complete file without
+                // syncing its directory yet. Preserve this caller's durability.
+                sync_directory(&self.objects)?;
             }
-            fs::remove_file(&temporary)?;
-            sync_directory(&self.objects)?;
-            Ok(())
-        })();
-        if temporary.exists() {
-            let _ = fs::remove_file(&temporary);
+            Err(error) => return Err(error.into()),
         }
-        publish?;
         Ok(reference)
     }
 
@@ -578,17 +539,6 @@ fn validate_cbor_object(object: &[u8]) -> Result<(), StorageError> {
     if decoder.position() != object.len() {
         return Err(StorageError::InvalidCbor);
     }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_directory(directory: &Path) -> Result<(), StorageError> {
-    File::open(directory)?.sync_all()?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_directory: &Path) -> Result<(), StorageError> {
     Ok(())
 }
 
@@ -678,7 +628,10 @@ mod tests {
         assert!(matches!(provider.put(&[]), Err(StorageError::InvalidCbor)));
         assert!(provider.list().unwrap().is_empty());
     }
-    use std::sync::Arc;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
 
     static NEXT_TEST_DIRECTORY: AtomicU64 = AtomicU64::new(1);
 
@@ -804,7 +757,33 @@ mod tests {
             b"partial",
         )
         .unwrap();
+        fs::write(
+            provider.objects.join(".durable-state-interrupted.tmp"),
+            b"partial",
+        )
+        .unwrap();
         assert!(provider.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn preexisting_object_is_read_without_rewriting_or_replacing_it() {
+        let directory = TestDirectory::new();
+        let provider = LocalStorageProvider::open(&directory.0).unwrap();
+        let path = provider
+            .objects
+            .join("sha3-256-457aa5e41c73fcb2b2a577f74900cf69acd0483bdc62566c176f15374cfcb9a1.cbor");
+        fs::write(&path, [0xf6]).unwrap();
+        let reference = ContentReference::for_object(&[0xf6]);
+        let reopened = LocalStorageProvider::open(&directory.0).unwrap();
+        assert_eq!(reopened.get(&reference).unwrap(), Some(vec![0xf6]));
+        assert_eq!(reopened.put(&[0xf6]).unwrap(), reference);
+
+        fs::write(&path, [0xf5]).unwrap();
+        assert!(matches!(
+            reopened.put(&[0xf6]),
+            Err(StorageError::Integrity)
+        ));
+        assert_eq!(fs::read(path).unwrap(), [0xf5]);
     }
 
     #[test]

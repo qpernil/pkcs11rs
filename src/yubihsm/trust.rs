@@ -4,15 +4,14 @@ use der::{
     Decode, Encode,
     asn1::{Any, BitString},
 };
+use durable_state::{FilePermissions, PublishMode, publish_file};
 use minicbor::{Decoder, Encoder};
 use software_key_core::software_signing::{EcCurve, SoftwarePublicKey};
 use spki::{AlgorithmIdentifierOwned, SubjectPublicKeyInfoOwned};
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::Write,
     path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
 };
 use subtle::ConstantTimeEq;
 
@@ -31,16 +30,12 @@ const YUBICO_INTERMEDIATE: &[u8] = include_bytes!(concat!(
     "/certificates/yubihsm/E45DA5F361B091B30D8F2C6FA040DB6FEF57918E.der"
 ));
 pub(crate) struct TrustStore {
-    next_temporary_file: AtomicU64,
     configured_prefix: OsString,
 }
 
 impl TrustStore {
     pub(crate) fn new_with_prefix(configured_prefix: OsString) -> Self {
-        Self {
-            next_temporary_file: AtomicU64::new(1),
-            configured_prefix,
-        }
+        Self { configured_prefix }
     }
 
     pub(crate) fn install_public_key(
@@ -129,26 +124,14 @@ impl TrustStore {
             }
         }
 
-        let id = self.next_temporary_file.fetch_add(1, Ordering::Relaxed);
-        let mut temporary_name = path.as_os_str().to_os_string();
-        temporary_name.push(format!(".tmp-{}-{id}", std::process::id()));
-        let temporary = PathBuf::from(temporary_name);
-        let result = (|| {
-            let mut file = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)
-                .map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
-            file.write_all(&encoded)
-                .and_then(|_| file.sync_all())
-                .map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
-            fs::rename(&temporary, &path).map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
-            Ok(fingerprint)
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        publish_file(
+            &path,
+            &encoded,
+            PublishMode::Replace,
+            FilePermissions::Default,
+        )
+        .map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
+        Ok(fingerprint)
     }
 }
 
@@ -411,6 +394,27 @@ mod tests {
             encoded
         );
         fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn enrollment_rejects_a_symlink_without_modifying_its_target() {
+        let (_, point) = test_key();
+        let prefix = unused_prefix();
+        let path = entry_path(&point, Some(prefix.as_os_str())).unwrap();
+        let target = path.with_extension("target");
+        fs::write(&target, b"untouched").unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(install_public_key(&point, Some(prefix.as_os_str())).is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"untouched");
+        assert!(
+            fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        fs::remove_file(path).unwrap();
+        fs::remove_file(target).unwrap();
     }
 
     #[test]

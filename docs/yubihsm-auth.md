@@ -827,6 +827,15 @@ with the device response. A missing, malformed, or mismatched entry rejects
 authentication. Configure a nonempty prefix before calling a device-enrollment
 function.
 
+Enrollment publishes the complete record through `durable-state`: a temporary
+file is written and synchronized, closed, and renamed over the destination.
+The containing directory is synchronized on Unix; other targets synchronize
+the file without the same directory-entry durability guarantee. Record files
+use ordinary OS file-creation permissions, including the process umask on Unix.
+Existing record validation, symlink rejection, and replacement decisions belong
+to the trust store. An error after publication can leave the complete record
+visible without acknowledging durability.
+
 The canonical record is:
 
 ```cbor-diag

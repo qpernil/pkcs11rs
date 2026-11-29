@@ -212,7 +212,8 @@ temporary files and unrelated non-CBOR files, but treats a malformed
 `.cbor` filename or a referenced file with invalid CBOR or mismatched content
 as an error rather than silently hiding corruption.
 
-Publishing uses a newly created mode-`0600` temporary file on Unix, writes and
+Publishing uses the independent `durable-state` crate's no-overwrite file
+publication helper. It creates a mode-`0600` temporary file on Unix, writes and
 flushes the complete object with `sync_all`, and then creates the final name
 with a hard link. The link cannot overwrite an existing immutable object.
 Concurrent identical writes are idempotent; different bytes under the same

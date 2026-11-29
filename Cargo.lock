@@ -1676,6 +1676,7 @@ dependencies = [
  "block2",
  "const-oid",
  "der",
+ "durable-state",
  "ed25519-dalek",
  "flate2",
  "getrandom 0.4.3",

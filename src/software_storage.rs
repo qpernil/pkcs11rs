@@ -11,6 +11,7 @@ use der::{
     asn1::{Any, AnyRef, BmpString, OctetString, OctetStringRef, SetOfVec},
     referenced::RefToOwned,
 };
+use durable_state::{FilePermissions, PublishMode, publish_file, sync_directory};
 use minicbor::{Decoder, Encoder};
 use pkcs8::{
     EncryptedPrivateKeyInfoOwned, PrivateKeyInfoRef,
@@ -18,16 +19,12 @@ use pkcs8::{
     spki::{AlgorithmIdentifierOwned, AlgorithmIdentifierRef, ObjectIdentifier},
 };
 use rsa::pkcs1::EncodeRsaPrivateKey;
-#[cfg(unix)]
-use std::fs::File;
 use std::{
     cell::RefCell,
     collections::HashMap,
-    fs::{self, OpenOptions},
-    io::Write,
+    fs,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::atomic::{AtomicU64, Ordering},
 };
 use zeroize::Zeroizing;
 
@@ -90,8 +87,6 @@ const PKCS11RS_ATTRIBUTES_OID_VALUE: &[u8] = &[
     0x69, 0x81, 0xd7, 0xeb, 0xbb, 0xeb, 0xd5, 0xb5, 0xa2, 0xe6, 0xa7, 0xaf, 0xb0, 0x97, 0x9c, 0xde,
     0xeb, 0xa0, 0xc0, 0x3f,
 ];
-
-static NEXT_TEMPORARY: AtomicU64 = AtomicU64::new(1);
 
 type UnwrappedMasterKey = Zeroizing<[u8; MASTER_KEY_LENGTH]>;
 
@@ -752,32 +747,13 @@ impl SoftwareTokenStore {
 
     fn publish_header(&self, generation: u64, encoded: &[u8]) -> Result<(), Error> {
         let destination = self.root.join(header_filename(generation));
-        let temporary = self.root.join(format!(
-            "{TEMPORARY_PREFIX}{}-{}",
-            std::process::id(),
-            NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed)
-        ));
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary)?;
-        let result = (|| -> Result<(), Error> {
-            file.write_all(encoded)?;
-            file.sync_all()?;
-            drop(file);
-            fs::hard_link(&temporary, &destination)?;
-            fs::remove_file(&temporary)?;
-            sync_directory(&self.root)?;
-            Ok(())
-        })();
-        if temporary.exists() {
-            let _ = fs::remove_file(&temporary);
-        }
-        result
+        publish_file(
+            &destination,
+            encoded,
+            PublishMode::CreateNew,
+            FilePermissions::Private,
+        )
+        .map_err(Into::into)
     }
 
     fn remove_old_headers(&self, current: u64) -> Result<(), Error> {
@@ -790,7 +766,7 @@ impl SoftwareTokenStore {
                 fs::remove_file(entry.path())?;
             }
         }
-        sync_directory(&self.root)
+        sync_directory(&self.root).map_err(Into::into)
     }
 }
 
@@ -845,17 +821,6 @@ fn set_private_file_permissions(path: &Path) -> Result<(), Error> {
 
 #[cfg(not(unix))]
 fn set_private_file_permissions(_path: &Path) -> Result<(), Error> {
-    Ok(())
-}
-
-#[cfg(unix)]
-fn sync_directory(path: &Path) -> Result<(), Error> {
-    File::open(path)?.sync_all()?;
-    Ok(())
-}
-
-#[cfg(not(unix))]
-fn sync_directory(_path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
@@ -3290,6 +3255,33 @@ mod tests {
     }
 
     #[test]
+    fn competing_header_writers_cannot_replace_the_same_generation() {
+        let directory = TestDirectory::new();
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let handles = [vec![0x81, 0x01], vec![0x81, 0x02]].map(|encoded| {
+            let root = directory.0.clone();
+            let barrier = barrier.clone();
+            std::thread::spawn(move || {
+                let store = open_store("header-race", root);
+                barrier.wait();
+                let published = store.publish_header(1, &encoded).is_ok();
+                (published, encoded)
+            })
+        });
+        let results = handles.map(|handle| handle.join().unwrap());
+        assert_eq!(
+            results.iter().filter(|(published, _)| *published).count(),
+            1
+        );
+        let winner = &results.iter().find(|(published, _)| *published).unwrap().1;
+        let store = open_store("header-race", directory.0.clone());
+        let path = store.root.join(header_filename(1));
+        assert_eq!(fs::read(&path).unwrap(), *winner);
+        assert!(store.publish_header(1, b"replacement").is_err());
+        assert_eq!(fs::read(path).unwrap(), *winner);
+    }
+
+    #[test]
     fn newest_durable_header_wins() {
         let directory = TestDirectory::new();
         let store = open_store("race", directory.0.clone());
@@ -3331,6 +3323,7 @@ mod tests {
         // generation 1, plus an abandoned partial temporary file.
         store.publish_header(next_generation, &replacement).unwrap();
         fs::write(store.root.join(format!("{TEMPORARY_PREFIX}crash")), [0x81]).unwrap();
+        fs::write(store.root.join(".durable-state-interrupted.tmp"), [0x81]).unwrap();
         assert!(matches!(
             store.login(b"one shared initialization pin"),
             Err(Error::Generic(rv)) if rv == CKR_PIN_INCORRECT as crate::CK_RV
