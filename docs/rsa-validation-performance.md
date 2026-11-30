@@ -76,3 +76,31 @@ completed, cleanup-verified measurements enter the tables.
 keys or authentication credentials. The shared validation design and NIST
 references are documented in
 [software-key-core](https://github.com/qpernil/software-key-core/blob/main/docs/rsa-key-validation.md).
+
+## Running the end-to-end benchmarks
+
+Use an explicitly selected virtual HSM. Run the
+[Python benchmark](../tools/rsa-validation-benchmark.py) from a `pkcs11rs`
+checkout next to `software-key-core`, which supplies the Wycheproof fixtures.
+Select the endpoint with `--url`, each target with `--target ALIAS=SERIAL`,
+and the comparison phase with `--phase before` or `--phase after`. Choose a
+fresh `--output` path. The script checks device identity, permissions, and
+inventory during preflight. `--allow-key-operations` enables temporary key
+creation and import. Use `--qualification-login` for the dedicated test
+credential or enter the selected Authentication Key's password when prompted.
+
+For an existing macOS platform administrator, use the ignored
+`benchmarks_rsa_validation_from_platform` test. Run it in the signed
+application scope that owns the platform key. It requires
+`PKCS11RS_RSA_BENCHMARK_APPLY=1`, `PKCS11RS_TEST_QUALIFICATION_TARGET`,
+`PKCS11RS_TEST_QUALIFICATION_URL`, `PKCS11RS_TEST_QUALIFICATION_ADMIN_URI`,
+`PKCS11RS_RSA_BENCHMARK_ALIAS`, `PKCS11RS_RSA_BENCHMARK_PHASE` (`before` or
+`after`), and a fresh `PKCS11RS_RSA_BENCHMARK_OUTPUT` path.
+`PKCS11RS_RSA_BENCHMARK_SAMPLES` defaults to three and
+`PKCS11RS_RSA_BENCHMARK_BITS` defaults to `2048,3072,4096`. Local hardware
+discovery is disabled.
+
+Each benchmark records the temporary object's identity before submitting the
+command and checks ownership before deletion. It verifies the original
+visible inventory after cleanup and preserves existing credentials and device
+provisioning. An uncertain creation command is never replayed.
