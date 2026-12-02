@@ -635,6 +635,20 @@ fn piv_private_import(templ: &[CK_ATTRIBUTE]) -> Result<PivImport, Error> {
                 exponent: key.e().to_be_bytes_trimmed_vartime().into_vec(),
             },
         }
+    } else if let Some(suite) = composite_ml_dsa_key_construction(key_type) {
+        if template_attribute(templ, CKA_SEED as CK_ATTRIBUTE_TYPE).is_some()
+            || template_attribute(templ, CKA_PARAMETER_SET as CK_ATTRIBUTE_TYPE).is_some()
+        {
+            return Err(CKR_TEMPLATE_INCONSISTENT.into());
+        }
+        let value = required_template_value(templ, CKA_VALUE as CK_ATTRIBUTE_TYPE)?;
+        let key = CompositeMlDsaPrivateKey::from_serialized(suite, &value)
+            .map_err(|_| Error::from(CKR_ATTRIBUTE_VALUE_INVALID))?;
+        piv::PrivateKeyImport {
+            algorithm: piv_composite_ml_dsa_algorithm(suite),
+            components: vec![(0x09, key.serialized().map_err(composite_ml_dsa_error)?)],
+            public_key: MetadataPublicKey::Raw(key.public_key()),
+        }
     } else if key_type == CKK_ML_DSA as CK_KEY_TYPE || key_type == CKK_ML_KEM as CK_KEY_TYPE {
         piv_pq_private_import(templ, key_type)?
     } else if matches!(
@@ -1063,6 +1077,21 @@ fn yubihsm_import_command(
                     YubiHsmCommandCode::PutAsymmetricKey,
                     &yubihsm_object_parameters(object, YUBIHSM_ASYMMETRIC_KEY, algorithm)?,
                     &serialized,
+                )?,
+                CKO_PRIVATE_KEY as _,
+                YUBIHSM_ASYMMETRIC_KEY,
+            ))
+        }
+        KeyMaterial::SoftwarePrivate(SoftwarePrivateKeyMaterial::CompositeMlDsa(key))
+            if object.class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS =>
+        {
+            let algorithm = yubihsm_composite_ml_dsa_algorithm(key.construction());
+            let value = key.serialized().map_err(composite_ml_dsa_error)?;
+            Ok((
+                YubiHsmCommand::put_object(
+                    YubiHsmCommandCode::PutAsymmetricKey,
+                    &yubihsm_object_parameters(object, YUBIHSM_ASYMMETRIC_KEY, algorithm)?,
+                    &value,
                 )?,
                 CKO_PRIVATE_KEY as _,
                 YUBIHSM_ASYMMETRIC_KEY,
@@ -1514,6 +1543,22 @@ fn build_imported_key_material(
         }
         (class, key_type)
             if class == CKO_PUBLIC_KEY as CK_OBJECT_CLASS
+                && composite_ml_dsa_key_construction(key_type).is_some() =>
+        {
+            let construction =
+                composite_ml_dsa_key_construction(key_type).ok_or(CKR_KEY_TYPE_INCONSISTENT)?;
+            let public_key = components
+                .remove(&(CKA_VALUE as CK_ATTRIBUTE_TYPE))
+                .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+            software_key_core::composite_ml_dsa::validate_public_key(construction, &public_key)
+                .map_err(|_| Error::from(CKR_ATTRIBUTE_VALUE_INVALID))?;
+            KeyMaterial::Public(PublicKeyMaterial::CompositeMlDsa {
+                construction,
+                public_key: public_key.to_vec(),
+            })
+        }
+        (class, key_type)
+            if class == CKO_PUBLIC_KEY as CK_OBJECT_CLASS
                 && matches!(
                     key_type,
                     CKK_PKCS11RS_MLKEM768_P256
@@ -1695,6 +1740,19 @@ fn build_imported_key_material(
             })?;
             let material = SoftwarePrivateKeyMaterial::MlKem(key);
             KeyMaterial::SoftwarePrivate(material)
+        }
+        (class, key_type)
+            if class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS
+                && composite_ml_dsa_key_construction(key_type).is_some() =>
+        {
+            let construction =
+                composite_ml_dsa_key_construction(key_type).ok_or(CKR_KEY_TYPE_INCONSISTENT)?;
+            let value = components
+                .remove(&(CKA_VALUE as CK_ATTRIBUTE_TYPE))
+                .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+            let key = CompositeMlDsaPrivateKey::from_serialized(construction, &value)
+                .map_err(|_| Error::from(CKR_ATTRIBUTE_VALUE_INVALID))?;
+            KeyMaterial::SoftwarePrivate(SoftwarePrivateKeyMaterial::CompositeMlDsa(key))
         }
         (class, key_type)
             if class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS

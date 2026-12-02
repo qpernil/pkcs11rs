@@ -7,6 +7,7 @@ type Requirement = (CK_FLAGS, &'static [usize]);
 
 fn requirements(object_type: u8, mechanism: CK_MECHANISM_TYPE) -> &'static [Requirement] {
     match mechanism {
+        x if crate::composite_ml_dsa_mechanism(x).is_some() => &[(CKF_SIGN as _, &[0x3f])],
         x if crate::is_ml_dsa_mechanism(x) => &[(CKF_SIGN as _, &[0x3a])],
         x if x == CKM_ML_KEM as CK_MECHANISM_TYPE => &[(CKF_DECAPSULATE as _, &[0x3c])],
         CKM_PKCS11RS_MLKEM768_P256 | CKM_PKCS11RS_MLKEM768_X25519 | CKM_PKCS11RS_MLKEM1024_P384 => {

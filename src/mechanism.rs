@@ -1,6 +1,9 @@
 use crate::pkcs11::*;
 use crate::{
-    CKM_PKCS11RS_FIDO_ASSERTION, CKM_PKCS11RS_HOTP, CKM_PKCS11RS_MLKEM768_P256,
+    CKM_PKCS11RS_FIDO_ASSERTION, CKM_PKCS11RS_HOTP, CKM_PKCS11RS_MLDSA44_P256,
+    CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA65_P384,
+    CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA87_P384,
+    CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM768_P256,
     CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM768_X25519,
     CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM1024_P384,
     CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN, CKM_PKCS11RS_PREFIXED_ECDH_DERIVE,
@@ -238,6 +241,12 @@ pub(crate) fn mechanism_name(type_: CK_MECHANISM_TYPE) -> Option<&'static std::f
         CKM_PKCS11RS_HOTP,
         CKM_PKCS11RS_FIDO_ASSERTION,
         CKM_PKCS11RS_PREFIXED_ECDH_DERIVE,
+        CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN,
+        CKM_PKCS11RS_MLDSA44_P256,
+        CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN,
+        CKM_PKCS11RS_MLDSA65_P384,
+        CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
+        CKM_PKCS11RS_MLDSA87_P384,
         CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
         CKM_PKCS11RS_MLKEM768_P256,
         CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN,
@@ -453,6 +462,18 @@ pub(crate) fn software_public_mechanisms() -> Vec<MechanismDetails> {
             flags: CKF_ENCAPSULATE as CK_FLAGS,
         });
     }
+    for (type_, size) in [
+        (CKM_PKCS11RS_MLDSA44_P256, 1377),
+        (CKM_PKCS11RS_MLDSA65_P384, 2049),
+        (CKM_PKCS11RS_MLDSA87_P384, 2689),
+    ] {
+        mechanisms.push(MechanismDetails {
+            type_,
+            min_key_size: size,
+            max_key_size: size,
+            flags: CKF_VERIFY as _,
+        });
+    }
     mechanisms.push(MechanismDetails {
         type_: CKM_PKCS11RS_PROJECT_PUBLIC_KEY,
         min_key_size: 0,
@@ -521,6 +542,42 @@ pub(crate) fn software_private_mechanisms() -> Vec<MechanismDetails> {
             min_key_size: 800,
             max_key_size: 1568,
             flags: (CKF_ENCAPSULATE | CKF_DECAPSULATE) as CK_FLAGS,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN,
+            min_key_size: 1377,
+            max_key_size: 1377,
+            flags: (CKF_GENERATE_KEY_PAIR) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA44_P256,
+            min_key_size: 1377,
+            max_key_size: 1377,
+            flags: (CKF_SIGN | CKF_VERIFY) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN,
+            min_key_size: 2049,
+            max_key_size: 2049,
+            flags: (CKF_GENERATE_KEY_PAIR) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA65_P384,
+            min_key_size: 2049,
+            max_key_size: 2049,
+            flags: (CKF_SIGN | CKF_VERIFY) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
+            min_key_size: 2689,
+            max_key_size: 2689,
+            flags: (CKF_GENERATE_KEY_PAIR) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA87_P384,
+            min_key_size: 2689,
+            max_key_size: 2689,
+            flags: (CKF_SIGN | CKF_VERIFY) as _,
         },
         MechanismDetails {
             type_: CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
@@ -1292,6 +1349,23 @@ pub(crate) fn yubihsm_mechanisms(algorithms: &[u8]) -> Vec<MechanismDetails> {
                     flags: flags as _,
                 });
             }
+        }
+    }
+    for suite in crate::CompositeMlDsaConstruction::ALL {
+        if algorithms.contains(&crate::yubihsm_composite_ml_dsa_algorithm(suite)) {
+            let size = suite.public_key_length() as CK_ULONG;
+            mechanisms.push(MechanismDetails {
+                type_: crate::composite_ml_dsa_keypair(suite),
+                min_key_size: size,
+                max_key_size: size,
+                flags: (CKF_HW | CKF_GENERATE_KEY_PAIR) as _,
+            });
+            mechanisms.push(MechanismDetails {
+                type_: crate::composite_ml_dsa_operation(suite),
+                min_key_size: size,
+                max_key_size: size,
+                flags: (CKF_HW | CKF_SIGN | CKF_VERIFY) as _,
+            });
         }
     }
     for (algorithm, size, generation, operation) in [

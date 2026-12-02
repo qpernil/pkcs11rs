@@ -668,7 +668,7 @@ mod tests {
         let slot = SoftwareSlot::new(String::from("mechanism-test"), 0);
         assert!(slot.stores_software_token_keys());
         let mechanisms = Slot::mechanisms(&slot);
-        assert_eq!(mechanisms.len(), 110);
+        assert_eq!(mechanisms.len(), 116);
         assert_eq!(
             mechanisms
                 .iter()
@@ -779,6 +779,16 @@ mod tests {
                     )
                 }
                 x if x == CKM_EDDSA as CK_MECHANISM_TYPE => (255, 448, CKF_SIGN | CKF_VERIFY),
+                x if composite_ml_dsa_generation(x).is_some() => {
+                    let size =
+                        composite_ml_dsa_generation(x).unwrap().public_key_length() as CK_ULONG;
+                    (size, size, CKF_GENERATE_KEY_PAIR)
+                }
+                x if composite_ml_dsa_mechanism(x).is_some() => {
+                    let size =
+                        composite_ml_dsa_mechanism(x).unwrap().public_key_length() as CK_ULONG;
+                    (size, size, CKF_SIGN | CKF_VERIFY)
+                }
                 x if x == CKM_ML_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE => {
                     (1312, 2592, CKF_GENERATE_KEY_PAIR)
                 }

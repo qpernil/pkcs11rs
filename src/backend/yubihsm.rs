@@ -3586,6 +3586,9 @@ pub(crate) fn send_yubihsm_secure_command_with_session(
 }
 
 pub(crate) fn yubihsm_key_type(algorithm: u8) -> CK_KEY_TYPE {
+    if let Some(suite) = yubihsm_composite_ml_dsa(algorithm) {
+        return composite_ml_dsa_key_type(suite);
+    }
     match algorithm {
         YUBIHSM_ALGO_AES128_CCM_WRAP => CKK_YUBICO_AES128_CCM_WRAP,
         YUBIHSM_ALGO_AES192_CCM_WRAP => CKK_YUBICO_AES192_CCM_WRAP,
@@ -3616,7 +3619,8 @@ pub(crate) fn yubihsm_key_type(algorithm: u8) -> CK_KEY_TYPE {
 
 pub(crate) fn yubihsm_algorithm_supported(algorithm: u8) -> bool {
     let key_type = yubihsm_key_type(algorithm);
-    key_type < CKK_VENDOR_DEFINED as CK_KEY_TYPE
+    composite_ml_dsa_key_construction(key_type).is_some()
+        || key_type < CKK_VENDOR_DEFINED as CK_KEY_TYPE
         || matches!(
             key_type,
             CKK_YUBICO_YUBIHSM_AUTHENTICATION_KEY_SYMMETRIC
@@ -3628,7 +3632,9 @@ pub(crate) fn yubihsm_algorithm_supported(algorithm: u8) -> bool {
 }
 
 pub(crate) fn yubihsm_key_generation_mechanism(algorithm: u8) -> Option<CK_MECHANISM_TYPE> {
-    if yubihsm_ml_dsa(algorithm).is_some() {
+    if let Some(construction) = yubihsm_composite_ml_dsa(algorithm) {
+        Some(composite_ml_dsa_keypair(construction))
+    } else if yubihsm_ml_dsa(algorithm).is_some() {
         Some(CKM_ML_DSA_KEY_PAIR_GEN as _)
     } else if yubihsm_ml_kem(algorithm).is_some() {
         Some(CKM_ML_KEM_KEY_PAIR_GEN as _)

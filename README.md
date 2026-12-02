@@ -1012,6 +1012,7 @@ Detailed configuration:
 - [iOS application integration for Swift and Objective-C](docs/ios-integration.md)
 - [Multi-device YubiHSM connector](docs/connector.md)
 - [Post-quantum hybrid key exchange](docs/post-quantum-hybrid-key-exchange.md)
+- [Composite ML-DSA signatures](docs/post-quantum-hybrid-signatures.md)
 - [Experimental I2C transport requirements and validation](docs/i2c-stability.md)
 - [Named software slots](docs/software.md)
 - [Vendor extension API index](docs/extensions.md)
@@ -1462,12 +1463,17 @@ remain enabled in debug. Each backend exercises:
 
 - ML-DSA-44/65/87 with pure signing, every supported client-prehashed
   `CKM_HASH_ML_DSA` hash, and all ten hash-specific signing mechanisms;
+- RFC 10073 Composite ML-DSA-44/P-256, ML-DSA-65/P-384 and ML-DSA-87/P-384;
 - ML-KEM-512/768/1024 and all three concrete hybrid KEMs
   (`MLKEM768-P256`, `MLKEM768-X25519`, `MLKEM1024-P384`);
 - single-part/multipart signatures, empty and 255-byte contexts, all signing
   hedging modes, signature corruption and pure/prehash domain separation;
 - KEM output sizes, buffer retries, shared-secret agreement, truncated and
   corrupted ciphertexts, and rejection of mismatched hybrid constructions.
+
+The shared core tests use the published RFC 10073 encodings, signatures, and
+certificates. Focused provider tests also verify the published signatures
+through the PKCS #11 API.
 
 Run the complete provider matrix without discovering physical hardware:
 
@@ -1492,7 +1498,7 @@ container with the provisioning identity's Keychain access group; an unsigned
 Cargo test process cannot access that identity. The runner authorizes the
 platform source with an empty PIN before authenticating the HSM. It refuses
 to overwrite existing object IDs and deletes both temporary public and private
-device objects on completion or assertion failure. The nine object IDs start
+device objects on completion or assertion failure. The twelve object IDs start
 at hexadecimal `7e40`; set `PKCS11RS_PQC_ID_BASE` to another hexadecimal base
 when that range is occupied. Existing objects are preserved.
 
@@ -1502,12 +1508,13 @@ PKCS11RS_PQC_SERIAL=12345678 PKCS11RS_PQC_ENDPOINT=usb \
   pqc_matrix_deployed_yubihsm -- --ignored --nocapture --test-threads=1
 ```
 
-The full deployed matrix has been validated against build-host's connector-embedded
+Standalone PQC and hybrid KEMs have been validated against build-host's connector-embedded
 virtual YubiHSM (`99000001`, HTTP) and gadget-host's virtual YubiHSM gadget
 (`12345678`, USB), and both I2C virtual YubiHSMs (`24000001` and `25000002`)
 through build-host's connector. The I2C runs use the existing Secure Enclave
 `reserve` credential at Authentication Key `1003`. Single-target baselines pass;
-concurrent operation on their shared I2C bus remains unqualified. See
+concurrent operation on their shared I2C bus remains unqualified. Composite
+signatures are qualified on the local virtual backends. See
 [I2C qualification and limits](docs/i2c-stability.md#pqc-provider-qualification).
 
 The `abi-tests` Cargo feature adds synthetic slots used by the test suite. It

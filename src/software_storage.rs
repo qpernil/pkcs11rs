@@ -1,10 +1,10 @@
 use crate::{
     CKR_DATA_INVALID, CKR_DEVICE_ERROR, CKR_ENCRYPTED_DATA_INVALID, CKR_PIN_INCORRECT,
-    CKR_PIN_LEN_RANGE, EcCurve, EdwardsCurve, Error, GcmParameters, HybridKemConstruction,
-    HybridKemPrivateKey, KeyKind, KeyMaterial, MlDsaParameterSet, MlDsaPrivateKey, MontgomeryCurve,
-    SoftwareMontgomeryKey, SoftwarePrivateKeyMaterial, SoftwarePrivateKeyMaterialExt,
-    SoftwareSigningKey, TokenObject, ec_curve_from_parameters, ec_curve_parameters,
-    secure_channel_crypto,
+    CKR_PIN_LEN_RANGE, CompositeMlDsaConstruction, CompositeMlDsaPrivateKey, EcCurve, EdwardsCurve,
+    Error, GcmParameters, HybridKemConstruction, HybridKemPrivateKey, KeyKind, KeyMaterial,
+    MlDsaParameterSet, MlDsaPrivateKey, MontgomeryCurve, SoftwareMontgomeryKey,
+    SoftwarePrivateKeyMaterial, SoftwarePrivateKeyMaterialExt, SoftwareSigningKey, TokenObject,
+    ec_curve_from_parameters, ec_curve_parameters, secure_channel_crypto,
 };
 use der::{
     Decode, Encode, SecretDocument, Sequence, Tag, ValueOrd,
@@ -1919,6 +1919,11 @@ fn decode_stored_private_key_info(
 pub(crate) fn material_to_pkcs8(
     material: &SoftwarePrivateKeyMaterial,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if let SoftwarePrivateKeyMaterial::CompositeMlDsa(key) = material {
+        return key
+            .to_pkcs8_der()
+            .map_err(|_| Error::from(CKR_DATA_INVALID));
+    }
     if let SoftwarePrivateKeyMaterial::HybridKem(key) = material {
         let oid = match key.construction() {
             HybridKemConstruction::MlKem768P256 => HYBRID_MLKEM768_P256_OID,
@@ -2026,6 +2031,11 @@ fn ec_pkcs8(curve: EcCurve, scalar: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> 
 
 fn material_from_pkcs8(encoded: &[u8]) -> Result<SoftwarePrivateKeyMaterial, Error> {
     let info = PrivateKeyInfoRef::from_der(encoded).map_err(|_| CKR_DATA_INVALID)?;
+    if CompositeMlDsaConstruction::from_oid(info.algorithm.oid).is_some() {
+        return CompositeMlDsaPrivateKey::from_pkcs8_der(encoded)
+            .map(SoftwarePrivateKeyMaterial::CompositeMlDsa)
+            .map_err(|_| Error::from(CKR_DATA_INVALID));
+    }
     let construction = if info.algorithm.oid == HYBRID_MLKEM768_P256_OID {
         Some(HybridKemConstruction::MlKem768P256)
     } else if info.algorithm.oid == HYBRID_MLKEM768_X25519_OID {
@@ -2451,6 +2461,18 @@ mod tests {
             )
         };
         let materials = vec![
+            SoftwarePrivateKeyMaterial::CompositeMlDsa(
+                CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa44P256)
+                    .unwrap(),
+            ),
+            SoftwarePrivateKeyMaterial::CompositeMlDsa(
+                CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa65P384)
+                    .unwrap(),
+            ),
+            SoftwarePrivateKeyMaterial::CompositeMlDsa(
+                CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa87P384)
+                    .unwrap(),
+            ),
             SoftwarePrivateKeyMaterial::Signing(rsa),
             signing(SignatureScheme::EcdsaP224Sha224, scalar(28)),
             signing(SignatureScheme::EcdsaP256Sha256, scalar(32)),
@@ -2527,7 +2549,8 @@ mod tests {
                 _ => assert_eq!(decoded.private_value(), material.private_value()),
             }
             assert!(
-                info.algorithm.oid == EC_PUBLIC_KEY_OID
+                CompositeMlDsaConstruction::from_oid(info.algorithm.oid).is_some()
+                    || info.algorithm.oid == EC_PUBLIC_KEY_OID
                     || info.algorithm.oid == ED25519_OID
                     || info.algorithm.oid == ED448_OID
                     || info.algorithm.oid == X25519_OID

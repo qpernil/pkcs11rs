@@ -16,6 +16,7 @@ const PUBLIC_KEY_KIND_EC: u64 = 2;
 const PUBLIC_KEY_KIND_ML_DSA: u64 = 3;
 const PUBLIC_KEY_KIND_ML_KEM: u64 = 4;
 const PUBLIC_KEY_KIND_HYBRID_KEM: u64 = 5;
+const PUBLIC_KEY_KIND_COMPOSITE_ML_DSA: u64 = 6;
 const BACKED_KEY_SCHEMA: &str = "pkcs11rs.backed-key";
 
 pub(crate) struct EncodedBackedObject {
@@ -179,6 +180,19 @@ fn encode_public_key_material(object: &TokenObject) -> Result<Vec<u8>, Error> {
         } => (
             PUBLIC_KEY_KIND_ML_KEM,
             vec![u8::try_from(*parameter_set).map_err(|_| Error::from(CKR_DATA_INVALID))?],
+            public_key.clone(),
+            false,
+        ),
+        PublicKeyMaterial::CompositeMlDsa {
+            construction,
+            public_key,
+        } => (
+            PUBLIC_KEY_KIND_COMPOSITE_ML_DSA,
+            vec![match construction {
+                CompositeMlDsaConstruction::MlDsa44P256 => 1,
+                CompositeMlDsaConstruction::MlDsa65P384 => 2,
+                CompositeMlDsaConstruction::MlDsa87P384 => 3,
+            }],
             public_key.clone(),
             false,
         ),
@@ -689,6 +703,23 @@ fn decode_public_key_material(
             }
             KeyMaterial::Public(PublicKeyMaterial::MlKem {
                 parameter_set,
+                public_key: second,
+            })
+        }
+        PUBLIC_KEY_KIND_COMPOSITE_ML_DSA if !prefix => {
+            let construction = match first.as_slice() {
+                [1] => CompositeMlDsaConstruction::MlDsa44P256,
+                [2] => CompositeMlDsaConstruction::MlDsa65P384,
+                [3] => CompositeMlDsaConstruction::MlDsa87P384,
+                _ => return Err(CKR_DATA_INVALID.into()),
+            };
+            if key_type != composite_ml_dsa_key_type(construction) {
+                return Err(CKR_DATA_INVALID.into());
+            }
+            software_key_core::composite_ml_dsa::validate_public_key(construction, &second)
+                .map_err(|_| Error::from(CKR_DATA_INVALID))?;
+            KeyMaterial::Public(PublicKeyMaterial::CompositeMlDsa {
+                construction,
                 public_key: second,
             })
         }

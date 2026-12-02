@@ -87,6 +87,9 @@ The header declares the pkcs11rs vendor range and the identifiers used by:
   [YubiHSM authentication](yubihsm-auth.md);
 - [protected prefixed ECDH derivation](prefixed-ecdh-derive.md), through
   `CKM_PKCS11RS_PREFIXED_ECDH_DERIVE`;
+- [post-quantum hybrid KEMs](post-quantum-hybrid-key-exchange.md) and
+  [Composite ML-DSA signatures](post-quantum-hybrid-signatures.md), through
+  their construction-specific key types and mechanisms;
 - [experimental previewSign](preview-sign.md), through its key-pair generation,
   derivation, signing, registration-key type, and metadata attributes;
 - Yubico AES-CCM and RSA wrapping adaptations used by

@@ -78,12 +78,14 @@ pub(crate) fn verify_init(
         let ecdsa_mechanism = mechanism.mechanism == CKM_ECDSA as CK_MECHANISM_TYPE
             || piv_is_hashed_ecdsa(mechanism.mechanism);
         let eddsa_mechanism = mechanism.mechanism == CKM_EDDSA as CK_MECHANISM_TYPE;
-        let ml_dsa_mechanism = ml_dsa.is_some();
+        let composite = composite_ml_dsa_mechanism(mechanism.mechanism);
+        let ml_dsa_mechanism = is_ml_dsa_mechanism(mechanism.mechanism);
         let aes_mac_mechanism = aes_mac_length.is_some();
         let hmac_mechanism = hmac_key_type_and_length(mechanism.mechanism);
         if !rsa_mechanism
             && !ecdsa_mechanism
             && !eddsa_mechanism
+            && composite.is_none()
             && !ml_dsa_mechanism
             && !aes_mac_mechanism
             && hmac_mechanism.is_none()
@@ -126,6 +128,12 @@ pub(crate) fn verify_init(
             };
             object.class != CKO_SECRET_KEY as CK_OBJECT_CLASS || !material_is_valid
         });
+        let composite_key_is_invalid = composite.is_some_and(|suite| {
+            object.key_type != composite_ml_dsa_key_type(suite)
+                || !matches!(&asymmetric_key,
+                    Some(KeyMaterial::Public(PublicKeyMaterial::CompositeMlDsa { construction, .. }))
+                    if *construction == suite)
+        });
         if (aes_mac_mechanism
             && (object.class != CKO_SECRET_KEY as CK_OBJECT_CLASS
                 || object.key_type != CKK_AES as CK_KEY_TYPE
@@ -159,6 +167,7 @@ pub(crate) fn verify_init(
                         asymmetric_key,
                         Some(KeyMaterial::Public(PublicKeyMaterial::Ec { .. }))
                     )))
+            || composite_key_is_invalid
             || (ml_dsa_mechanism
                 && (object.key_type != CKK_ML_DSA as CK_KEY_TYPE
                     || !matches!(
@@ -353,6 +362,23 @@ fn verify_with_mode(
             );
         }
         match &operation.key {
+            KeyMaterial::Public(PublicKeyMaterial::CompositeMlDsa {
+                construction,
+                public_key,
+            }) => {
+                let parameters = operation
+                    .ml_dsa
+                    .as_ref()
+                    .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+                software_key_core::composite_ml_dsa::verify_prehashed(
+                    *construction,
+                    public_key,
+                    data,
+                    &parameters.context,
+                    signature,
+                )
+                .map_err(composite_ml_dsa_error)
+            }
             KeyMaterial::Public(PublicKeyMaterial::MlDsa {
                 parameter_set,
                 public_key,

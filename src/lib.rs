@@ -23,6 +23,7 @@ use rsa::{
 #[cfg(test)]
 pub(crate) use software_key_core::software_signing::SignatureScheme;
 pub(crate) use software_key_core::{
+    composite_ml_dsa::{CompositeMlDsaConstruction, CompositeMlDsaPrivateKey},
     hybrid_kem::{HybridKemConstruction, HybridKemPrivateKey},
     post_quantum::{MlDsaParameterSet, MlDsaPrivateKey},
     software_key_agreement::{MontgomeryCurve, SoftwareMontgomeryKey},
@@ -77,6 +78,8 @@ use error::*;
 
 #[cfg(target_os = "ios")]
 mod apple;
+mod composite_ml_dsa;
+use composite_ml_dsa::*;
 mod configuration;
 mod logging;
 #[cfg(any(target_os = "ios", test))]
@@ -338,6 +341,22 @@ pub const CKA_PKCS11RS_OATH_TOUCH_REQUIRED: CK_ATTRIBUTE_TYPE =
 /// Atomically prefix an ECDH secret and apply a mandatory ANSI X9.63 KDF.
 pub const CKM_PKCS11RS_PREFIXED_ECDH_DERIVE: CK_MECHANISM_TYPE =
     CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0006;
+pub const CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0020;
+pub const CKM_PKCS11RS_MLDSA44_P256: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0021;
+pub const CKK_PKCS11RS_MLDSA44_P256: CK_KEY_TYPE = CKK_VENDOR_DEFINED as CK_KEY_TYPE | 0x5053_0020;
+pub const CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0022;
+pub const CKM_PKCS11RS_MLDSA65_P384: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0023;
+pub const CKK_PKCS11RS_MLDSA65_P384: CK_KEY_TYPE = CKK_VENDOR_DEFINED as CK_KEY_TYPE | 0x5053_0021;
+pub const CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0024;
+pub const CKM_PKCS11RS_MLDSA87_P384: CK_MECHANISM_TYPE =
+    CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0025;
+pub const CKK_PKCS11RS_MLDSA87_P384: CK_KEY_TYPE = CKK_VENDOR_DEFINED as CK_KEY_TYPE | 0x5053_0022;
+
 pub const CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN: CK_MECHANISM_TYPE =
     CKM_VENDOR_DEFINED as CK_MECHANISM_TYPE | 0x5053_0010;
 pub const CKM_PKCS11RS_MLKEM768_P256: CK_MECHANISM_TYPE =
@@ -464,6 +483,7 @@ fn yubihsm_public_defaults(key_type: CK_KEY_TYPE) -> YubiHsmPkcs11Attributes {
         encrypt: key_type == CKK_RSA as CK_KEY_TYPE,
         verify: matches!(key_type, x if x == CKK_RSA as CK_KEY_TYPE
             || x == CKK_EC as CK_KEY_TYPE || x == CKK_EC_EDWARDS as CK_KEY_TYPE
+            || composite_ml_dsa_key_construction(x).is_some()
             || x == CKK_ML_DSA as CK_KEY_TYPE),
         encapsulate: matches!(key_type, x if x == CKK_ML_KEM as CK_KEY_TYPE
             || x == CKK_PKCS11RS_MLKEM768_P256 || x == CKK_PKCS11RS_MLKEM768_X25519
@@ -489,6 +509,8 @@ fn yubihsm_capabilities_to_attributes(
                     || yubihsm_capability(capabilities, 0x06);
                 attributes.decrypt = yubihsm_capability(capabilities, 0x09)
                     || yubihsm_capability(capabilities, 0x0a);
+            } else if yubihsm_composite_ml_dsa(algorithm).is_some() {
+                attributes.sign = yubihsm_capability(capabilities, 0x3f);
             } else if yubihsm_ml_dsa(algorithm).is_some() {
                 attributes.sign = yubihsm_capability(capabilities, 0x3a);
             } else if yubihsm_ml_kem(algorithm).is_some() {
@@ -553,6 +575,8 @@ fn yubihsm_attributes_to_capabilities(
             if attributes.sign {
                 if is_yubihsm_rsa(algorithm) {
                     bits.extend([0x05, 0x06]);
+                } else if yubihsm_composite_ml_dsa(algorithm).is_some() {
+                    bits.push(0x3f);
                 } else if yubihsm_ml_dsa(algorithm).is_some() {
                     bits.push(0x3a);
                 } else if is_yubihsm_edwards(algorithm) {
@@ -689,21 +713,22 @@ fn yubihsm_hybrid_kem(algorithm: u8) -> Option<HybridKemConstruction> {
 
 fn yubihsm_has_virtual_extensions(algorithms: &[u8]) -> bool {
     algorithms.iter().any(|algorithm| {
-        matches!(
-            *algorithm,
-            YUBIHSM_ALGO_X25519
-                | YUBIHSM_ALGO_X448
-                | YUBIHSM_ALGO_ED448
-                | YUBIHSM_ALGO_ML_DSA_44
-                | YUBIHSM_ALGO_ML_DSA_65
-                | YUBIHSM_ALGO_ML_DSA_87
-                | YUBIHSM_ALGO_ML_KEM_512
-                | YUBIHSM_ALGO_ML_KEM_768
-                | YUBIHSM_ALGO_ML_KEM_1024
-                | YUBIHSM_ALGO_HYBRID_ML_KEM_768_P256
-                | YUBIHSM_ALGO_HYBRID_ML_KEM_768_X25519
-                | YUBIHSM_ALGO_HYBRID_ML_KEM_1024_P384
-        )
+        yubihsm_composite_ml_dsa(*algorithm).is_some()
+            || matches!(
+                *algorithm,
+                YUBIHSM_ALGO_X25519
+                    | YUBIHSM_ALGO_X448
+                    | YUBIHSM_ALGO_ED448
+                    | YUBIHSM_ALGO_ML_DSA_44
+                    | YUBIHSM_ALGO_ML_DSA_65
+                    | YUBIHSM_ALGO_ML_DSA_87
+                    | YUBIHSM_ALGO_ML_KEM_512
+                    | YUBIHSM_ALGO_ML_KEM_768
+                    | YUBIHSM_ALGO_ML_KEM_1024
+                    | YUBIHSM_ALGO_HYBRID_ML_KEM_768_P256
+                    | YUBIHSM_ALGO_HYBRID_ML_KEM_768_X25519
+                    | YUBIHSM_ALGO_HYBRID_ML_KEM_1024_P384
+            )
     })
 }
 

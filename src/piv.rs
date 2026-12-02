@@ -71,6 +71,9 @@ pub(crate) enum Algorithm {
     HybridMlKem768P256 = 0xe8,
     HybridMlKem768X25519 = 0xe9,
     HybridMlKem1024P384 = 0xea,
+    CompositeMlDsa44P256 = 0xeb,
+    CompositeMlDsa65P384 = 0xec,
+    CompositeMlDsa87P384 = 0xed,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -129,6 +132,10 @@ impl Algorithm {
             0xe8 => Some(Self::HybridMlKem768P256),
             0xe9 => Some(Self::HybridMlKem768X25519),
             0xea => Some(Self::HybridMlKem1024P384),
+            0xeb => Some(Self::CompositeMlDsa44P256),
+            0xec => Some(Self::CompositeMlDsa65P384),
+            0xed => Some(Self::CompositeMlDsa87P384),
+
             _ => None,
         }
     }
@@ -663,6 +670,9 @@ pub(crate) fn parse_metadata_public_key(
         | Algorithm::MlKem1024
         | Algorithm::HybridMlKem768P256
         | Algorithm::HybridMlKem768X25519
+        | Algorithm::CompositeMlDsa44P256
+        | Algorithm::CompositeMlDsa65P384
+        | Algorithm::CompositeMlDsa87P384
         | Algorithm::HybridMlKem1024P384 => field(&fields, 0x87)
             .filter(|value| !value.is_empty())
             .map(<[u8]>::to_vec)
@@ -1105,6 +1115,8 @@ impl Client {
             Algorithm::Rsa4096 => 256,
             Algorithm::EccP256 | Algorithm::Ed25519 | Algorithm::X25519 => 32,
             Algorithm::EccP384 => 48,
+            Algorithm::CompositeMlDsa44P256 => 83,
+            Algorithm::CompositeMlDsa65P384 | Algorithm::CompositeMlDsa87P384 => 96,
             Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87 => 32,
             Algorithm::MlKem512 | Algorithm::MlKem768 | Algorithm::MlKem1024 => 64,
             Algorithm::HybridMlKem768P256
@@ -1265,15 +1277,40 @@ impl Client {
             }
         } else if !matches!(
             algorithm,
-            Algorithm::Ed25519 | Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87
+            Algorithm::Ed25519
+                | Algorithm::MlDsa44
+                | Algorithm::MlDsa65
+                | Algorithm::MlDsa87
+                | Algorithm::CompositeMlDsa44P256
+                | Algorithm::CompositeMlDsa65P384
+                | Algorithm::CompositeMlDsa87P384
         ) {
             return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
         }
+        let composite_parameters = if let Some(suite) = crate::piv_composite_ml_dsa(algorithm) {
+            let mut parameters = ml_dsa.cloned().ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            parameters.prehash = software_key_core::post_quantum::MlDsaPrehash::from_id(
+                if suite == crate::CompositeMlDsaConstruction::MlDsa44P256 {
+                    1
+                } else {
+                    3
+                },
+            );
+            Some(parameters)
+        } else {
+            None
+        };
+        let ml_dsa = composite_parameters.as_ref().or(ml_dsa);
         let mut extra = Vec::new();
         if let Some(parameters) = ml_dsa {
             if !matches!(
                 algorithm,
-                Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87
+                Algorithm::MlDsa44
+                    | Algorithm::MlDsa65
+                    | Algorithm::MlDsa87
+                    | Algorithm::CompositeMlDsa44P256
+                    | Algorithm::CompositeMlDsa65P384
+                    | Algorithm::CompositeMlDsa87P384
             ) || parameters.context.len() > 255
             {
                 return Err(CKR_MECHANISM_PARAM_INVALID.into());

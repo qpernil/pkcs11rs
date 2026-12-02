@@ -31,6 +31,11 @@ impl SignatureHashContext {
 }
 
 pub(super) fn context(mechanism: CK_MECHANISM_TYPE) -> Option<SignatureHashContext> {
+    if let Some(suite) = composite_ml_dsa_mechanism(mechanism) {
+        return Some(SignatureHashContext::Digest(HashContext::new(
+            suite.prehash(),
+        )));
+    }
     if let Some(hash) = ml_dsa_module_prehash(mechanism) {
         return Some(SignatureHashContext::MlDsa(hash.context()));
     }

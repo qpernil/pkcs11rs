@@ -19,7 +19,7 @@ struct Case {
     output_length: usize,
 }
 
-fn cases() -> [Case; 9] {
+fn cases() -> [Case; 12] {
     [
         Case {
             name: "ML-DSA-44",
@@ -93,6 +93,30 @@ fn cases() -> [Case; 9] {
             public_length: 1665,
             output_length: 1665,
         },
+        Case {
+            name: "MLDSA44_P256",
+            generation: crate::CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN,
+            operation: crate::CKM_PKCS11RS_MLDSA44_P256,
+            parameter: None,
+            public_length: 1377,
+            output_length: 2492,
+        },
+        Case {
+            name: "MLDSA65_P384",
+            generation: crate::CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN,
+            operation: crate::CKM_PKCS11RS_MLDSA65_P384,
+            parameter: None,
+            public_length: 2049,
+            output_length: 3413,
+        },
+        Case {
+            name: "MLDSA87_P384",
+            generation: crate::CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
+            operation: crate::CKM_PKCS11RS_MLDSA87_P384,
+            parameter: None,
+            public_length: 2689,
+            output_length: 4731,
+        },
     ]
 }
 
@@ -142,7 +166,8 @@ fn generate(
     let mut parameter = case.parameter.unwrap_or_default();
     let mut yes = CK_TRUE as CK_BBOOL;
     let mut token = CK_BBOOL::from(token);
-    let signing = case.operation == CKM_ML_DSA as CK_MECHANISM_TYPE;
+    let signing = case.operation == CKM_ML_DSA as CK_MECHANISM_TYPE
+        || crate::composite_ml_dsa_mechanism(case.operation).is_some();
     let mut public = vec![
         scalar_attribute(CKA_TOKEN as _, &mut token),
         scalar_attribute(
@@ -842,7 +867,9 @@ fn run_matrix(backend: Backend) {
     }
     for (case, &(public, private)) in cases.iter().zip(&keys) {
         eprintln!("PQC matrix {backend:?}: {}", case.name);
-        if case.operation == CKM_ML_DSA as CK_MECHANISM_TYPE {
+        if crate::composite_ml_dsa_mechanism(case.operation).is_some() {
+            super::composite_ml_dsa::assert_signatures(session, case.operation, public, private);
+        } else if case.operation == CKM_ML_DSA as CK_MECHANISM_TYPE {
             assert_pure_signatures(session, public, private, case.output_length);
             key::assert_hash_ml_dsa_roundtrip(session, public, private);
             key::assert_module_hash_ml_dsa_roundtrip(session, public, private);
@@ -851,8 +878,8 @@ fn run_matrix(backend: Backend) {
         }
     }
     // Reject every mismatched pairing of the three concrete constructions.
-    for (case_index, case) in cases.iter().enumerate().skip(6) {
-        for (key_index, &(public, private)) in keys.iter().enumerate().skip(6) {
+    for (case_index, case) in cases.iter().enumerate().skip(6).take(3) {
+        for (key_index, &(public, private)) in keys.iter().enumerate().skip(6).take(3) {
             if case_index == key_index {
                 continue;
             }

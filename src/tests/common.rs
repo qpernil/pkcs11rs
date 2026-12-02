@@ -64,6 +64,8 @@ mod yubihsm_capacity;
 mod api_contracts;
 #[path = "attribute_reader.rs"]
 mod attribute_reader;
+#[path = "composite_ml_dsa.rs"]
+mod composite_ml_dsa;
 #[path = "crypto.rs"]
 mod crypto;
 #[path = "general.rs"]

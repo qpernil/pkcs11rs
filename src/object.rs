@@ -9,10 +9,11 @@ use crate::{
     CKA_PKCS11RS_PREVIEW_SIGN_REGISTRATION, CKA_PKCS11RS_URI, CKA_YUBICO_HSMAUTH_RETRIES,
     CKA_YUBICO_HSMAUTH_TOUCH_REQUIRED, CKA_YUBICO_PIN_POLICY, CKA_YUBICO_TOUCH_POLICY,
     CKK_PKCS11RS_MLKEM768_P256, CKK_PKCS11RS_MLKEM768_X25519, CKK_PKCS11RS_MLKEM1024_P384,
-    Connector, Error, HsmAuthAlgorithm, LoginRole, MessageDigest, OpenPgpAlgorithm, OpenPgpClient,
-    OpenPgpKeyRef, PivClient, YUBIHSM_ALGO_ML_DSA_44, YUBIHSM_ALGO_ML_KEM_512, YUBIHSM_OPAQUE,
-    YUBIHSM_PUBLIC_KEY, YUBIHSM_WRAP_KEY_PUBLIC, YubiHsmCommand, YubiHsmSessionState,
-    der_octet_string, edwards_curve_from_parameters, edwards_curve_parameters, hash, is_yubihsm_ec,
+    CompositeMlDsaConstruction, Connector, Error, HsmAuthAlgorithm, LoginRole, MessageDigest,
+    OpenPgpAlgorithm, OpenPgpClient, OpenPgpKeyRef, PivClient, YUBIHSM_ALGO_ML_DSA_44,
+    YUBIHSM_ALGO_ML_KEM_512, YUBIHSM_OPAQUE, YUBIHSM_PUBLIC_KEY, YUBIHSM_WRAP_KEY_PUBLIC,
+    YubiHsmCommand, YubiHsmSessionState, composite_ml_dsa_key_type, der_octet_string,
+    edwards_curve_from_parameters, edwards_curve_parameters, hash, is_yubihsm_ec,
     is_yubihsm_edwards, is_yubihsm_montgomery, is_yubihsm_rsa, montgomery_curve_from_parameters,
     montgomery_curve_parameters, openpgp_signature_requires_context_specific_login,
     piv_algorithm_from_certificate, piv_effective_pin_policy, piv_public_key_from_certificate,
@@ -186,6 +187,10 @@ pub(crate) enum PublicKeyMaterial {
         parameter_set: CK_ML_KEM_PARAMETER_SET_TYPE,
         public_key: Vec<u8>,
     },
+    CompositeMlDsa {
+        construction: CompositeMlDsaConstruction,
+        public_key: Vec<u8>,
+    },
     HybridKem {
         construction: HybridKemConstruction,
         public_key: Vec<u8>,
@@ -226,6 +231,7 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
             Self::Montgomery(_) => CKK_EC_MONTGOMERY as CK_KEY_TYPE,
             Self::MlKem(_) => CKK_ML_KEM as CK_KEY_TYPE,
             Self::HybridKem(key) => hybrid_kem_key_type(key.construction()),
+            Self::CompositeMlDsa(key) => composite_ml_dsa_key_type(key.construction()),
         }
     }
 
@@ -269,6 +275,10 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
                 parameter_set: local_ml_kem_parameter_set(key.parameter_set()),
                 public_key: key.public_key(),
             }),
+            Self::CompositeMlDsa(key) => Ok(PublicKeyMaterial::CompositeMlDsa {
+                construction: key.construction(),
+                public_key: key.public_key(),
+            }),
             Self::HybridKem(key) => Ok(PublicKeyMaterial::HybridKem {
                 construction: key.construction(),
                 public_key: key.public_key().map_err(|_| CKR_DATA_INVALID)?,
@@ -281,6 +291,7 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
             Self::Signing(key) => key.private_value().map(|value| value.to_vec()),
             Self::Montgomery(key) => Some(key.serialized().to_vec()),
             Self::MlKem(key) => Some(key.expanded_private_key().to_vec()),
+            Self::CompositeMlDsa(key) => key.serialized().ok().map(|value| value.to_vec()),
             Self::HybridKem(key) => Some(key.seed().to_vec()),
         }
     }
@@ -1411,6 +1422,9 @@ impl TokenObject {
                         x if x == CKK_ML_KEM as CK_KEY_TYPE => {
                             is_ml_kem_public_attribute(attribute_type)
                         }
+                        x if crate::composite_ml_dsa_key_construction(x).is_some() => {
+                            attribute_type == CKA_VALUE as CK_ATTRIBUTE_TYPE
+                        }
                         x if is_hybrid_kem_key_type(x) => {
                             attribute_type == CKA_VALUE as CK_ATTRIBUTE_TYPE
                         }
@@ -1435,6 +1449,9 @@ impl TokenObject {
                         }
                         x if x == CKK_ML_KEM as CK_KEY_TYPE => {
                             is_ml_kem_private_attribute(attribute_type)
+                        }
+                        x if crate::composite_ml_dsa_key_construction(x).is_some() => {
+                            attribute_type == CKA_VALUE as CK_ATTRIBUTE_TYPE
                         }
                         x if is_hybrid_kem_key_type(x) => {
                             attribute_type == CKA_VALUE as CK_ATTRIBUTE_TYPE
@@ -1534,6 +1551,9 @@ impl TokenObject {
                 attribute_type,
                 x if x == CKA_SEED as CK_ATTRIBUTE_TYPE || x == CKA_VALUE as CK_ATTRIBUTE_TYPE
             ),
+            x if crate::composite_ml_dsa_key_construction(x).is_some() => {
+                attribute_type == CKA_VALUE as CK_ATTRIBUTE_TYPE
+            }
             x if is_hybrid_kem_key_type(x) => matches!(
                 attribute_type,
                 x if x == CKA_SEED as CK_ATTRIBUTE_TYPE || x == CKA_VALUE as CK_ATTRIBUTE_TYPE
@@ -1594,6 +1614,13 @@ impl TokenObject {
                     parameter_set,
                     public_key,
                 } => ml_kem_public_key_info(*parameter_set, public_key),
+                PublicKeyMaterial::CompositeMlDsa {
+                    construction,
+                    public_key,
+                } => {
+                    software_key_core::composite_ml_dsa::public_key_info(*construction, public_key)
+                        .ok()
+                }
                 PublicKeyMaterial::HybridKem {
                     construction,
                     public_key,
@@ -1646,6 +1673,20 @@ impl TokenObject {
                 }
                 Ok(PublicKeyMaterial::MlKem {
                     parameter_set: (*algorithm - YUBIHSM_ALGO_ML_KEM_512 + 1) as _,
+                    public_key: public_key.clone(),
+                })
+            }
+            KeyMaterial::YubiHsm {
+                algorithm,
+                public_key,
+                ..
+            } if crate::yubihsm_composite_ml_dsa(*algorithm).is_some() => {
+                let construction =
+                    crate::yubihsm_composite_ml_dsa(*algorithm).ok_or(CKR_KEY_TYPE_INCONSISTENT)?;
+                software_key_core::composite_ml_dsa::validate_public_key(construction, public_key)
+                    .map_err(|_| Error::from(CKR_DATA_INVALID))?;
+                Ok(PublicKeyMaterial::CompositeMlDsa {
+                    construction,
                     public_key: public_key.clone(),
                 })
             }
@@ -1780,14 +1821,16 @@ impl TokenObject {
                 KeyMaterial::Public(
                     PublicKeyMaterial::MlDsa { public_key, .. }
                     | PublicKeyMaterial::MlKem { public_key, .. }
-                    | PublicKeyMaterial::HybridKem { public_key, .. },
+                    | PublicKeyMaterial::HybridKem { public_key, .. }
+                    | PublicKeyMaterial::CompositeMlDsa { public_key, .. },
                 ) => Some(public_key),
                 KeyMaterial::YubiHsm {
                     algorithm,
                     public_key,
                     ..
                 } if self.class == CKO_PUBLIC_KEY as CK_OBJECT_CLASS
-                    && (crate::yubihsm_ml_dsa(*algorithm).is_some()
+                    && (crate::yubihsm_composite_ml_dsa(*algorithm).is_some()
+                        || crate::yubihsm_ml_dsa(*algorithm).is_some()
                         || crate::yubihsm_ml_kem(*algorithm).is_some()
                         || crate::yubihsm_hybrid_kem(*algorithm).is_some()) =>
                 {

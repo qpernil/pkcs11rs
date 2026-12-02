@@ -29,6 +29,25 @@ impl Command {
         Self::from_vec(CommandCode::DecapsulateHybridKem, data)
     }
 
+    pub(crate) fn sign_composite_ml_dsa(
+        key_id: u16,
+        suite: crate::CompositeMlDsaConstruction,
+        parameters: &crate::MlDsaSignatureParameters,
+        digest: &[u8],
+    ) -> Result<Self, Error> {
+        let mut parameters = parameters.clone();
+        parameters.prehash = software_key_core::post_quantum::MlDsaPrehash::from_id(
+            if suite == crate::CompositeMlDsaConstruction::MlDsa44P256 {
+                1
+            } else {
+                3
+            },
+        );
+        let mut command = Self::sign_ml_dsa(key_id, &parameters, digest)?;
+        command.code = CommandCode::SignCompositeMlDsa;
+        Ok(command)
+    }
+
     pub(crate) fn sign_ml_dsa(
         key_id: u16,
         parameters: &crate::MlDsaSignatureParameters,

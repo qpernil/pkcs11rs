@@ -426,6 +426,9 @@ For a hashed mechanism, `hashAlg` must match the mechanism's message hash;
 | `CKM_HASH_ML_DSA_SHA224/256/384/512`, `CKM_HASH_ML_DSA_SHA3_224/256/384/512`, `CKM_HASH_ML_DSA_SHAKE128/256` | 1312–2592 bytes | `CKF_SIGN \| CKF_VERIFY` |
 | `CKM_ML_KEM_KEY_PAIR_GEN` | 800–1568 bytes | `CKF_GENERATE_KEY_PAIR` |
 | `CKM_ML_KEM` | 800–1568 bytes | `CKF_ENCAPSULATE \| CKF_DECAPSULATE` |
+| `CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLDSA44_P256` | 1377 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_SIGN \| CKF_VERIFY` |
+| `CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLDSA65_P384` | 2049 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_SIGN \| CKF_VERIFY` |
+| `CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLDSA87_P384` | 2689 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_SIGN \| CKF_VERIFY` |
 | `CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLKEM768_P256` | 1249 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_ENCAPSULATE \| CKF_DECAPSULATE` |
 | `CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLKEM768_X25519` | 1216 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_ENCAPSULATE \| CKF_DECAPSULATE` |
 | `CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLKEM1024_P384` | 1665 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_ENCAPSULATE \| CKF_DECAPSULATE` |
@@ -583,3 +586,6 @@ nested `C_GetAttributeValue` buffer protocol.
 Software-token SO administration does not yet create trusted wrapping keys.
 Consequently `CKA_TRUSTED=CK_TRUE` is unsupported and a target with
 `CKA_WRAP_WITH_TRUSTED=CK_TRUE` fails closed.
+
+Composite signature objects, contexts, variable-length outputs and standard OIDs
+are specified in [Composite ML-DSA signatures](post-quantum-hybrid-signatures.md).

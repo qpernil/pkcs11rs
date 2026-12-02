@@ -82,6 +82,9 @@ fn software_sign_mechanism_supported(
         SoftwarePrivateKeyMaterial::Montgomery(_) => false,
         SoftwarePrivateKeyMaterial::MlKem(_) => false,
         SoftwarePrivateKeyMaterial::HybridKem(_) => false,
+        SoftwarePrivateKeyMaterial::CompositeMlDsa(key) => {
+            composite_ml_dsa_mechanism(mechanism) == Some(key.construction())
+        }
     }
 }
 
@@ -96,6 +99,9 @@ fn software_signature_length(key: &SoftwarePrivateKeyMaterial) -> Result<usize, 
         SoftwarePrivateKeyMaterial::Montgomery(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::MlKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::HybridKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
+        SoftwarePrivateKeyMaterial::CompositeMlDsa(key) => {
+            Ok(key.construction().signature_max_length())
+        }
     }
 }
 
@@ -113,6 +119,21 @@ fn software_sign(
             .map(|digest| digest.unwrap_or_else(|| data.to_vec()))
     };
     match key {
+        SoftwarePrivateKeyMaterial::CompositeMlDsa(key) => {
+            if composite_ml_dsa_mechanism(mechanism) != Some(key.construction()) {
+                return Err(CKR_KEY_TYPE_INCONSISTENT.into());
+            }
+            let parameters = ml_dsa.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            let mode = match parameters.hedge_variant {
+                x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => {
+                    MlDsaRandomization::Deterministic
+                }
+                x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => MlDsaRandomization::Randomized,
+                _ => MlDsaRandomization::HedgePreferred,
+            };
+            key.sign_prehashed(data, &parameters.context, mode)
+                .map_err(composite_ml_dsa_error)
+        }
         SoftwarePrivateKeyMaterial::Signing(key)
             if matches!(key.key_kind(), KeyKind::Rsa { .. }) =>
         {
@@ -254,7 +275,9 @@ pub(super) fn ml_dsa_parameters(
     {
         return super::hash_ml_dsa::parameters(mechanism, verifying).map(Some);
     }
-    if mechanism.mechanism != CKM_ML_DSA as CK_MECHANISM_TYPE {
+    if mechanism.mechanism != CKM_ML_DSA as CK_MECHANISM_TYPE
+        && composite_ml_dsa_mechanism(mechanism.mechanism).is_none()
+    {
         return Ok(None);
     }
     ml_dsa_context_parameters(mechanism, verifying).map(Some)
@@ -557,6 +580,9 @@ fn sign_init(
             x if x == CKM_PKCS11RS_PREVIEW_SIGN => CKK_EC as CK_KEY_TYPE,
             x if x == CKM_PKCS11RS_FIDO_ASSERTION => 0,
             x if x == CKM_EDDSA as CK_MECHANISM_TYPE => CKK_EC_EDWARDS as CK_KEY_TYPE,
+            x if composite_ml_dsa_mechanism(x).is_some() => composite_ml_dsa_key_type(
+                composite_ml_dsa_mechanism(x).ok_or(CKR_MECHANISM_INVALID)?,
+            ),
             x if is_ml_dsa_mechanism(x) => CKK_ML_DSA as CK_KEY_TYPE,
             x if x == CKM_AES_CMAC as CK_MECHANISM_TYPE
                 || x == CKM_AES_CMAC_GENERAL as CK_MECHANISM_TYPE
@@ -731,6 +757,15 @@ fn signature_output_length(operation: &SignatureOperation) -> Result<usize, Erro
             piv::Algorithm::EccP256 => 64,
             piv::Algorithm::EccP384 => 96,
             piv::Algorithm::Ed25519 => 64,
+            piv::Algorithm::CompositeMlDsa44P256 => {
+                CompositeMlDsaConstruction::MlDsa44P256.signature_max_length()
+            }
+            piv::Algorithm::CompositeMlDsa65P384 => {
+                CompositeMlDsaConstruction::MlDsa65P384.signature_max_length()
+            }
+            piv::Algorithm::CompositeMlDsa87P384 => {
+                CompositeMlDsaConstruction::MlDsa87P384.signature_max_length()
+            }
             piv::Algorithm::MlDsa44 => MlDsaParameterSet::MlDsa44.signature_length(),
             piv::Algorithm::MlDsa65 => MlDsaParameterSet::MlDsa65.signature_length(),
             piv::Algorithm::MlDsa87 => MlDsaParameterSet::MlDsa87.signature_length(),
@@ -755,6 +790,13 @@ fn signature_output_length(operation: &SignatureOperation) -> Result<usize, Erro
             OpenPgpAlgorithm::Ed25519 => 64,
             OpenPgpAlgorithm::Ecdh(_) => return Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         },
+        KeyMaterial::YubiHsm { algorithm, .. }
+            if yubihsm_composite_ml_dsa(*algorithm).is_some() =>
+        {
+            yubihsm_composite_ml_dsa(*algorithm)
+                .ok_or(CKR_KEY_TYPE_INCONSISTENT)?
+                .signature_max_length()
+        }
         KeyMaterial::YubiHsm { algorithm, .. } if yubihsm_ml_dsa(*algorithm).is_some() => {
             yubihsm_ml_dsa(*algorithm)
                 .ok_or(CKR_KEY_TYPE_INCONSISTENT)?
@@ -1125,7 +1167,17 @@ fn sign(
                         mac.truncate(required);
                         return Ok(mac);
                     }
-                    let command = if operation.ml_dsa.is_some() {
+                    let command = if let Some(suite) = yubihsm_composite_ml_dsa(*algorithm) {
+                        YubiHsmCommand::sign_composite_ml_dsa(
+                            *id,
+                            suite,
+                            operation
+                                .ml_dsa
+                                .as_ref()
+                                .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
+                            data,
+                        )?
+                    } else if operation.ml_dsa.is_some() {
                         YubiHsmCommand::sign_ml_dsa(
                             *id,
                             operation
@@ -1160,20 +1212,21 @@ fn sign(
                 _ => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
             }
         })();
-        let signature_bytes = match signature_result {
-            Ok(signature) if signature.len() == required => signature,
-            Ok(_) => {
-                return Err(CKR_DEVICE_ERROR.into());
+        let signature_bytes = signature_result?;
+        let valid_length = match composite_ml_dsa_mechanism(operation.mechanism) {
+            Some(suite) => {
+                (suite.ml_dsa().signature_length() + 8..=required).contains(&signature_bytes.len())
             }
-            Err(error) => {
-                return Err(error);
-            }
+            None => signature_bytes.len() == required,
         };
+        if !valid_length {
+            return Err(CKR_DEVICE_ERROR.into());
+        }
 
         unsafe {
             ptr::copy_nonoverlapping(signature_bytes.as_ptr(), signature, signature_bytes.len());
         }
-        *signature_len = required as CK_ULONG;
+        *signature_len = signature_bytes.len() as CK_ULONG;
         Ok(())
     })
 }

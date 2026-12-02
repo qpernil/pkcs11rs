@@ -621,6 +621,7 @@ pub(crate) fn generate_key_pair(
                     || x == CKM_EC_MONTGOMERY_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || x == CKM_ML_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || x == CKM_ML_KEM_KEY_PAIR_GEN as CK_MECHANISM_TYPE
+                    || composite_ml_dsa_generation(x).is_some()
                     || x == CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN
                     || x == CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN
                     || x == CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN
@@ -1047,6 +1048,13 @@ fn piv_generate_key_pair_parameters(
                 )
             }
         }
+        x if composite_ml_dsa_generation(x).is_some() => {
+            let suite = composite_ml_dsa_generation(x).ok_or(CKR_MECHANISM_INVALID)?;
+            (
+                composite_ml_dsa_key_type(suite),
+                piv_composite_ml_dsa_algorithm(suite),
+            )
+        }
         CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN => (
             CKK_PKCS11RS_MLKEM768_P256,
             piv::Algorithm::HybridMlKem768P256,
@@ -1334,6 +1342,16 @@ fn software_generate_key_pair(
             };
             (CKK_ML_KEM as CK_KEY_TYPE, material)
         }
+        x if composite_ml_dsa_generation(x).is_some() => {
+            let construction = composite_ml_dsa_generation(x).ok_or(CKR_MECHANISM_INVALID)?;
+            (
+                composite_ml_dsa_key_type(construction),
+                SoftwarePrivateKeyMaterial::CompositeMlDsa(
+                    CompositeMlDsaPrivateKey::generate(construction)
+                        .map_err(composite_ml_dsa_error)?,
+                ),
+            )
+        }
         x if matches!(
             x,
             CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN
@@ -1544,6 +1562,13 @@ pub(crate) fn yubihsm_generate_key_pair_command(
                 )
             }
         }
+        x if composite_ml_dsa_generation(x).is_some() => {
+            let construction = composite_ml_dsa_generation(x).ok_or(CKR_MECHANISM_INVALID)?;
+            (
+                composite_ml_dsa_key_type(construction),
+                yubihsm_composite_ml_dsa_algorithm(construction),
+            )
+        }
         CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN => (
             CKK_PKCS11RS_MLKEM768_P256,
             YUBIHSM_ALGO_HYBRID_ML_KEM_768_P256,
@@ -1749,6 +1774,7 @@ fn project_public_key_object(
                 x if x == CKK_RSA as CK_KEY_TYPE
                     || x == CKK_EC as CK_KEY_TYPE
                     || x == CKK_EC_EDWARDS as CK_KEY_TYPE
+                    || composite_ml_dsa_key_construction(x).is_some()
                     || x == CKK_ML_DSA as CK_KEY_TYPE
             )
     {
