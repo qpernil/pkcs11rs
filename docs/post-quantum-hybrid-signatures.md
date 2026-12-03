@@ -111,3 +111,20 @@ Composite ML-DSA follows the RFC's EUF-CMA security model; it does not provide
 the stronger SUF-CMA property. This implementation does not enable composite
 certificate trust in the separate certificate-chain validator or add CMS/TLS
 protocol negotiation.
+
+### Deployed PQC matrix
+
+The release matrix passed all twelve profiles on 2026-12-03 against virtual
+YubiHSM `99000001`, embedded in the AArch64 connector on `ubuntu4`. The
+connector used PKCS11RS `0a7eabb` and virtual-yubihsm-core `65b073b` with
+`firmware-full`. The signed macOS test client used the same PKCS11RS revision,
+connected through an SSH tunnel to the deployed HTTP connector, and
+authenticated with the enrolled Secure Enclave `reserve` key at Authentication
+Key `1003`.
+
+All three composite profiles passed single-part and multipart signing and
+verification, empty and 255-byte contexts, all three hedging modes, and
+rejection of corruption in either signature component. The matrix also
+passed the standalone ML-DSA and ML-KEM cases and all three hybrid KEMs. It
+checked the temporary object IDs `0x7e60`–`0x7e6b` before generation and
+verified cleanup of both public and private objects.

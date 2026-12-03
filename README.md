@@ -1508,14 +1508,12 @@ PKCS11RS_PQC_SERIAL=12345678 PKCS11RS_PQC_ENDPOINT=usb \
   pqc_matrix_deployed_yubihsm -- --ignored --nocapture --test-threads=1
 ```
 
-Standalone PQC and hybrid KEMs have been validated against build-host's connector-embedded
-virtual YubiHSM (`99000001`, HTTP) and gadget-host's virtual YubiHSM gadget
-(`12345678`, USB), and both I2C virtual YubiHSMs (`24000001` and `25000002`)
-through build-host's connector. The I2C runs use the existing Secure Enclave
-`reserve` credential at Authentication Key `1003`. Single-target baselines pass;
-concurrent operation on their shared I2C bus remains unqualified. Composite
-signatures are qualified on the local virtual backends. See
-[I2C qualification and limits](docs/i2c-stability.md#pqc-provider-qualification).
+The full twelve-profile release matrix passes on the
+[connector-embedded virtual YubiHSM](docs/post-quantum-hybrid-signatures.md#deployed-pqc-matrix)
+(`99000001`, HTTP). Standalone PQC and hybrid KEMs also pass on the
+virtual YubiHSM USB gadget (`12345678`) and the two I2C virtual YubiHSMs
+(`24000001` and `25000002`). The I2C results cover single-target operation.
+See [I2C qualification and limits](docs/i2c-stability.md#pqc-provider-qualification).
 
 The `abi-tests` Cargo feature adds synthetic slots used by the test suite. It
 is not intended for a normal module build.
