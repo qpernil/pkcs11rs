@@ -1,0 +1,57 @@
+#ifndef PKCS11RS_SMOKE_PQC_PROFILES_H
+#define PKCS11RS_SMOKE_PQC_PROFILES_H
+
+#include <stddef.h>
+#include <pkcs11rs_ios.h>
+
+typedef struct {
+    const char *name;
+    const char *idSuffix;
+    CK_BYTE idOffset;
+    CK_KEY_TYPE keyType;
+    CK_MECHANISM_TYPE generation;
+    CK_MECHANISM_TYPE operation;
+    CK_FLAGS operationFlags;
+    CK_ULONG parameterSet;
+    CK_ULONG publicKeyBytes;
+} PKCS11RSSmokePQCProfile;
+
+static inline const PKCS11RSSmokePQCProfile *PKCS11RSSmokePQCProfiles(size_t *count) {
+    // Keep offsets 0–2 for the original persistent smoke keys.
+    static const PKCS11RSSmokePQCProfile profiles[] = {
+        {"ML-DSA-44", "ml-dsa-44", 3, CKK_ML_DSA, CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_DSA,
+         CKF_SIGN | CKF_VERIFY, CKP_ML_DSA_44, 1312},
+        {"ML-DSA-65", "ml-dsa-65", 4, CKK_ML_DSA, CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_DSA,
+         CKF_SIGN | CKF_VERIFY, CKP_ML_DSA_65, 1952},
+        {"ML-DSA-87", "ml-dsa-87", 0, CKK_ML_DSA, CKM_ML_DSA_KEY_PAIR_GEN, CKM_ML_DSA,
+         CKF_SIGN | CKF_VERIFY, CKP_ML_DSA_87, 2592},
+        {"ML-DSA-44/P-256", "mldsa44-p256", 9, CKK_PKCS11RS_MLDSA44_P256,
+         CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA44_P256,
+         CKF_SIGN | CKF_VERIFY, 0, 1377},
+        {"ML-DSA-65/P-384", "mldsa65-p384", 10, CKK_PKCS11RS_MLDSA65_P384,
+         CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA65_P384,
+         CKF_SIGN | CKF_VERIFY, 0, 2049},
+        {"ML-DSA-87/P-384", "mldsa87-p384", 11, CKK_PKCS11RS_MLDSA87_P384,
+         CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA87_P384,
+         CKF_SIGN | CKF_VERIFY, 0, 2689},
+        {"ML-KEM-512", "ml-kem-512", 5, CKK_ML_KEM, CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, CKP_ML_KEM_512, 800},
+        {"ML-KEM-768", "ml-kem-768", 6, CKK_ML_KEM, CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, CKP_ML_KEM_768, 1184},
+        {"ML-KEM-1024", "ml-kem-1024", 1, CKK_ML_KEM, CKM_ML_KEM_KEY_PAIR_GEN, CKM_ML_KEM,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, CKP_ML_KEM_1024, 1568},
+        {"MLKEM768-P256", "mlkem768-p256", 7, CKK_PKCS11RS_MLKEM768_P256,
+         CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM768_P256,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, 0, 1249},
+        {"MLKEM768-X25519", "mlkem768-x25519", 2, CKK_PKCS11RS_MLKEM768_X25519,
+         CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM768_X25519,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, 0, 1216},
+        {"MLKEM1024-P384", "mlkem1024-p384", 8, CKK_PKCS11RS_MLKEM1024_P384,
+         CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM1024_P384,
+         CKF_ENCAPSULATE | CKF_DECAPSULATE, 0, 1665},
+    };
+    *count = sizeof(profiles) / sizeof(profiles[0]);
+    return profiles;
+}
+
+#endif

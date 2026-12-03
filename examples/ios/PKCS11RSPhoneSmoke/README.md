@@ -229,47 +229,31 @@ sample app binary. Touch the authenticator whenever it flashes. The apps do
 not set or change its PIN and do not depend on the module's unimplemented iOS
 protected authentication path.
 
-Every refresh queries six post-quantum mechanisms on every token-present slot:
-`CKM_ML_DSA_KEY_PAIR_GEN`, `CKM_ML_DSA`, `CKM_ML_KEM_KEY_PAIR_GEN`, and
-`CKM_ML_KEM`, plus `CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN` and
-`CKM_PKCS11RS_MLKEM768_X25519`. The report includes the complete mechanism flags, the decoded
-`CKF_HW` value, the key-size range, and whether the operation-specific flags
-needed by the smoke test are present. Unsupported mechanisms and incomplete
-flag sets are reported explicitly instead of being silently skipped. This
-makes the same inventory qualify both mechanism advertisement and behavior on
-PIV, YubiHSM, and any other provider that exposes the standard PKCS #11
-post-quantum mechanisms.
+Both smoke apps use the same [PQC profile table](../SmokePQCProfiles.h). On
+each token-present slot, they report the generation and operation mechanisms
+for all twelve profiles, including flags, CKF_HW, and the reported public key
+size range. A profile runs when both mechanisms advertise its required flags
+and include its key size.
 
-The hybrid smoke case is exactly `MLKEM768-X25519` from
-`draft-irtf-cfrg-concrete-hybrid-kems-04`, byte-identical to X-Wing in
-`draft-connolly-cfrg-xwing-kem-10`, under the generic construction in
-`draft-irtf-cfrg-hybrid-kems-12`. It uses FIPS 203 ML-KEM-768, RFC 7748
-X25519, and the FIPS 202 SHA3-256 combiner. Its public key is
-`ek_ML-KEM || ek_X25519` (1184 + 32 = 1216 bytes), its ciphertext is
-`ct_ML-KEM || ct_X25519` (1088 + 32 = 1120 bytes), and its shared secret is
-the 32-byte SHA3-256 result over the two component secrets, the X25519
-ciphertext, the recipient X25519 public key, and the X-Wing domain-separation
-label. The complete three-construction profile and exact private-seed,
-serialization, PKCS #11 identifier, and device-command rules are specified in
-[Post-quantum hybrid key exchange](../../../docs/post-quantum-hybrid-key-exchange.md).
+- Standalone ML-DSA-44, ML-DSA-65, and ML-DSA-87 sign and verify a fresh
+  32-byte message.
+- RFC 10073 Composite ML-DSA-44/P-256, ML-DSA-65/P-384, and ML-DSA-87/P-384
+  sign and verify through one PKCS #11 mechanism per profile. Verification
+  uses the actual returned signature length, including variable-length DER
+  ECDSA. See [Composite ML-DSA signatures](../../../docs/post-quantum-hybrid-signatures.md).
+- ML-KEM-512, ML-KEM-768, and ML-KEM-1024, plus the three
+  [hybrid KEMs](../../../docs/post-quantum-hybrid-key-exchange.md)
+  MLKEM768-P256, MLKEM768-X25519, and MLKEM1024-P384, encapsulate and
+  decapsulate, then compare the two 32-byte shared secrets. The comparison
+  uses nonsensitive, extractable generic secret session objects, which the
+  apps destroy or release on session close.
 
-When a slot advertises ML-DSA key generation, signing, and verification, the app
-creates or reuses a persistent ML-DSA-87 keypair. It generates a fresh 32-byte
-message, signs and verifies it, and reports generation, signing, and
-verification timing plus the signature length. When a slot advertises ML-KEM
-key generation, encapsulation, and decapsulation, the app similarly creates or
-reuses ML-KEM-1024, calls the PKCS #11 3.2 `C_EncapsulateKey` and
-`C_DecapsulateKey` entry points, and reports timing and ciphertext length. The
-two resulting 32-byte `CKK_GENERIC_SECRET` session objects are deliberately
-nonsensitive and extractable so the test can compare `CKA_VALUE`; successful
-checks destroy them explicitly, and closing the session cleans them up after an
-earlier failure.
+The twelve profiles use PIV IDs 5–16 (retired references 0x82–0x8D), YubiHSM
+IDs 0x7e20–0x7e2b, or descriptive byte-string IDs on other providers. The
+existing ML-DSA-87, ML-KEM-1024, and MLKEM768-X25519 IDs remain stable. An
+authorized session can generate a persistent pair at an empty ID or reuse a
+matching pair. The app preserves any occupied ID that cannot be reused.
 
-The test uses stable provider-appropriate identifiers so later refreshes reuse
-the generated pairs: PIV `CKA_ID` values `5`, `6`, and `7`, which map to raw
-retired slot references `0x82`, `0x83`, and `0x84`; YubiHSM object IDs
-`0x7e20`, `0x7e21`, and `0x7e22`; and descriptive byte-string IDs for other
-providers.
 PQC operations run after the authentication already available to the app.
 YubiHSMs use the authenticated wildcard-login session described below. The
 Secure Enclave uses its no-secret USER login. PIV and OpenPGP use their factory
@@ -289,6 +273,9 @@ output-producing `C_Sign`; verification includes `C_VerifyInit` and `C_Verify`.
 ML-KEM encapsulation includes the standard ciphertext-length query and the
 output-producing `C_EncapsulateKey`; decapsulation timing surrounds
 `C_DecapsulateKey`. The shared-secret reads and comparison occur afterward.
+On a connector-backed YubiHSM, generation, signing, and decapsulation take
+place on the HSM. Their timings include connector round trips. Verification
+and encapsulation use the public key on the phone.
 
 After every public object inventory is complete, the app prepares the explicit
 credential-source set for its wildcard logins. It opens and logs in a retained
@@ -388,18 +375,10 @@ failures include the session ID and Apple's error domain, code, and description.
 These records distinguish a module-requested close from an externally invalidated
 session; an error reported after the UI disappears can be a consequence of
 system dismissal rather than its cause. They contain no PINs or APDU payloads.
-The PQC smoke test is deliberately mutating: on every capable, sufficiently
-authorized slot, it creates persistent ML-DSA-87 and ML-KEM-1024 keypairs when
-their stable test identifiers are absent. It also creates and exercises one
-`MLKEM768-X25519` hybrid pair when both construction-specific mechanisms are
-advertised. Those identifiers are owned by the smoke test: before provisioning
-a missing or incomplete pair, it deletes every object already using the
-identifier and then generates the expected pair. Do not run this app against a
-production token unless those object IDs are reserved for this destructive
-provisioning behavior. Other inventory and
-YubiHSM Auth inspection operations remain read-only. Private objects that
-require login are absent from the public view and may appear in the
-authenticated view.
+PQC smoke tests can create persistent keypairs on capable slots when the
+session has generation permission and the reserved ID is empty. Run the
+functional tests on lab tokens with the smoke IDs reserved. Public and
+authenticated inventories remain read-only.
 
 USB discovery requires a physical iPhone or iPad with a CCID-enabled key
 attached directly or through a USB-C adapter. NFC discovery likewise requires

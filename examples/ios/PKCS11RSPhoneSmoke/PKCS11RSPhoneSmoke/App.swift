@@ -12,9 +12,6 @@ private let platformCredentialLabel = "iPhone qpernil"
 private let platformAuthenticationKeyID = CK_ULONG(0x1004)
 private let platformDomains = CK_ULONG(0xffff)
 private let platformCapabilities = [UInt8](repeating: 0xff, count: 8)
-private let postQuantumMlDsaLabel = "iPhone smoke ML-DSA-87"
-private let postQuantumMlKemLabel = "iPhone smoke ML-KEM-1024"
-private let postQuantumHybridKemLabel = "iPhone smoke MLKEM768-X25519"
 private let postQuantumMessageLength = 32
 private let postQuantumSecretLength = 32
 private let previewSignRegistrationLabel = "iPhone smoke previewSign registration"
@@ -30,12 +27,6 @@ private let ckmPreviewSign =
     CK_MECHANISM_TYPE(CKM_VENDOR_DEFINED) | CK_MECHANISM_TYPE(0x5053_0003)
 private let ckmProjectPublicKey =
     CK_MECHANISM_TYPE(CKM_VENDOR_DEFINED) | CK_MECHANISM_TYPE(0x5053_0004)
-private let ckmMlKem768X25519KeyPairGen =
-    CK_MECHANISM_TYPE(CKM_VENDOR_DEFINED) | CK_MECHANISM_TYPE(0x5053_0012)
-private let ckmMlKem768X25519 =
-    CK_MECHANISM_TYPE(CKM_VENDOR_DEFINED) | CK_MECHANISM_TYPE(0x5053_0013)
-private let ckkMlKem768X25519 =
-    CK_KEY_TYPE(CKK_VENDOR_DEFINED) | CK_KEY_TYPE(0x5053_0011)
 private let ckkPreviewSignRegistration =
     CK_KEY_TYPE(CKK_VENDOR_DEFINED) | CK_KEY_TYPE(0x5053_0001)
 private let ckaPreviewSignRegistration =
@@ -517,27 +508,6 @@ private func findObject(
     return (CK_RV(CKR_OK), count == 0 ? nil : object)
 }
 
-private func deleteObjects(
-    session: CK_SESSION_HANDLE,
-    identifier: [UInt8]
-) -> (result: CK_RV, count: Int) {
-    var deleted = 0
-    while true {
-        let found = findObject(session: session, identifier: identifier)
-        guard found.result == CKR_OK else {
-            return (found.result, deleted)
-        }
-        guard let object = found.object else {
-            return (CK_RV(CKR_OK), deleted)
-        }
-        let result = C_DestroyObject(session, object)
-        guard result == CKR_OK else {
-            return (result, deleted)
-        }
-        deleted += 1
-    }
-}
-
 private func generatePostQuantumKeyPair(
     session: CK_SESSION_HANDLE,
     mechanismType: CK_MECHANISM_TYPE,
@@ -635,10 +605,11 @@ private func generatePostQuantumKeyPair(
     return (result, publicKey, privateKey)
 }
 
-private func exerciseMlDsa(
+private func exercisePostQuantumSignature(
     session: CK_SESSION_HANDLE,
     publicKey: CK_OBJECT_HANDLE,
-    privateKey: CK_OBJECT_HANDLE
+    privateKey: CK_OBJECT_HANDLE,
+    mechanismType: CK_MECHANISM_TYPE
 ) -> (
     result: CK_RV,
     operation: String,
@@ -654,7 +625,7 @@ private func exerciseMlDsa(
         return (result, "C_GenerateRandom", 0, 0, 0)
     }
     var mechanism = CK_MECHANISM(
-        mechanism: CK_MECHANISM_TYPE(CKM_ML_DSA),
+        mechanism: mechanismType,
         pParameter: nil,
         ulParameterLen: 0
     )
@@ -693,6 +664,9 @@ private func exerciseMlDsa(
         return (result, "C_Sign", 0, signMilliseconds, 0)
     }
 
+    guard signatureLength > 0, signatureLength <= signature.count else {
+        return (CK_RV(CKR_SIGNATURE_LEN_RANGE), "C_Sign", 0, signMilliseconds, 0)
+    }
     signature.removeSubrange(Int(signatureLength)..<signature.count)
     let verifyStart = ProcessInfo.processInfo.systemUptime
     result = C_VerifyInit(session, &mechanism, publicKey)
@@ -1363,13 +1337,17 @@ private func exerciseKem(
     )
 }
 
+private let postQuantumProfiles: [PKCS11RSSmokePQCProfile] = {
+    var count = 0
+    let profiles = PKCS11RSSmokePQCProfiles(&count)
+    return Array(UnsafeBufferPointer(start: profiles, count: count))
+}()
+
 private struct PostQuantumSupport {
     let lines: [String]
-    let mlDsa: Bool
-    let mlKem: Bool
-    let hybridKem: Bool
+    let supportedProfiles: Set<CK_BYTE>
 
-    var any: Bool { mlDsa || mlKem || hybridKem }
+    var any: Bool { !supportedProfiles.isEmpty }
 }
 
 private struct PostQuantumPair {
@@ -1409,15 +1387,15 @@ private func mechanismRequirement(
     type: CK_MECHANISM_TYPE,
     advertised: Bool,
     requiredFlags: CK_FLAGS
-) -> (supported: Bool, line: String) {
+) -> (information: CK_MECHANISM_INFO?, line: String) {
     guard advertised else {
-        return (false, "  \(name): not advertised")
+        return (nil, "  \(name): not advertised")
     }
     var information = CK_MECHANISM_INFO()
     let result = C_GetMechanismInfo(slot, type, &information)
     guard result == CKR_OK else {
         return (
-            false,
+            nil,
             "  \(name): advertised, but C_GetMechanismInfo failed: \(returnValueDescription(result))"
         )
     }
@@ -1428,102 +1406,62 @@ private func mechanismRequirement(
         ? "advertised, required flags present"
         : String(format: "advertised, missing flags 0x%llX", UInt64(missing))
     return (
-        missing == 0,
+        missing == 0 ? information : nil,
         "  \(name): flags=\(flags), HW=\(hardware), key range \(information.ulMinKeySize)...\(information.ulMaxKeySize), \(suffix)"
     )
 }
 
 private func postQuantumSupport(slot: CK_SLOT_ID) -> PostQuantumSupport {
+    var lines = ["", "PQC mechanism report:"]
     let listed = mechanismList(slot: slot)
     guard listed.result == CKR_OK else {
-        return PostQuantumSupport(
-            lines: [
-                "",
-                "PQC mechanism report:",
-                "  C_GetMechanismList failed: \(returnValueDescription(listed.result))",
-            ],
-            mlDsa: false,
-            mlKem: false,
-            hybridKem: false
-        )
+        lines.append("  C_GetMechanismList failed: \(returnValueDescription(listed.result))")
+        return PostQuantumSupport(lines: lines, supportedProfiles: [])
     }
-    let mechanisms = Set(listed.mechanisms)
-    let dsaGeneration = mechanismRequirement(
-        slot: slot,
-        name: "CKM_ML_DSA_KEY_PAIR_GEN",
-        type: CK_MECHANISM_TYPE(CKM_ML_DSA_KEY_PAIR_GEN),
-        advertised: mechanisms.contains(CK_MECHANISM_TYPE(CKM_ML_DSA_KEY_PAIR_GEN)),
-        requiredFlags: CK_FLAGS(CKF_GENERATE_KEY_PAIR)
-    )
-    let dsa = mechanismRequirement(
-        slot: slot,
-        name: "CKM_ML_DSA",
-        type: CK_MECHANISM_TYPE(CKM_ML_DSA),
-        advertised: mechanisms.contains(CK_MECHANISM_TYPE(CKM_ML_DSA)),
-        requiredFlags: CK_FLAGS(CKF_SIGN) | CK_FLAGS(CKF_VERIFY)
-    )
-    let kemGeneration = mechanismRequirement(
-        slot: slot,
-        name: "CKM_ML_KEM_KEY_PAIR_GEN",
-        type: CK_MECHANISM_TYPE(CKM_ML_KEM_KEY_PAIR_GEN),
-        advertised: mechanisms.contains(CK_MECHANISM_TYPE(CKM_ML_KEM_KEY_PAIR_GEN)),
-        requiredFlags: CK_FLAGS(CKF_GENERATE_KEY_PAIR)
-    )
-    let kem = mechanismRequirement(
-        slot: slot,
-        name: "CKM_ML_KEM",
-        type: CK_MECHANISM_TYPE(CKM_ML_KEM),
-        advertised: mechanisms.contains(CK_MECHANISM_TYPE(CKM_ML_KEM)),
-        requiredFlags: CK_FLAGS(CKF_ENCAPSULATE) | CK_FLAGS(CKF_DECAPSULATE)
-    )
-    let hybridGeneration = mechanismRequirement(
-        slot: slot,
-        name: "CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN",
-        type: ckmMlKem768X25519KeyPairGen,
-        advertised: mechanisms.contains(ckmMlKem768X25519KeyPairGen),
-        requiredFlags: CK_FLAGS(CKF_GENERATE_KEY_PAIR)
-    )
-    let hybrid = mechanismRequirement(
-        slot: slot,
-        name: "CKM_PKCS11RS_MLKEM768_X25519",
-        type: ckmMlKem768X25519,
-        advertised: mechanisms.contains(ckmMlKem768X25519),
-        requiredFlags: CK_FLAGS(CKF_ENCAPSULATE) | CK_FLAGS(CKF_DECAPSULATE)
-    )
-    return PostQuantumSupport(
-        lines: [
-            "",
-            "PQC mechanism report:",
-            dsaGeneration.line,
-            dsa.line,
-            kemGeneration.line,
-            kem.line,
-            hybridGeneration.line,
-            hybrid.line,
-        ],
-        mlDsa: dsaGeneration.supported && dsa.supported,
-        mlKem: kemGeneration.supported && kem.supported,
-        hybridKem: hybridGeneration.supported && hybrid.supported
-    )
+
+    let advertised = Set(listed.mechanisms)
+    var reported = Set<CK_MECHANISM_TYPE>()
+    var usable = [CK_MECHANISM_TYPE: CK_MECHANISM_INFO]()
+    for profile in postQuantumProfiles {
+        let requirements = [
+            (profile.generation, CK_FLAGS(CKF_GENERATE_KEY_PAIR)),
+            (profile.operation, profile.operationFlags),
+        ]
+        for (mechanism, flags) in requirements where reported.insert(mechanism).inserted {
+            let requirement = mechanismRequirement(
+                slot: slot,
+                name: mechanismName(mechanism),
+                type: mechanism,
+                advertised: advertised.contains(mechanism),
+                requiredFlags: flags
+            )
+            lines.append(requirement.line)
+            usable[mechanism] = requirement.information
+        }
+    }
+
+    let supportedProfiles = postQuantumProfiles.filter { profile in
+        [profile.generation, profile.operation].allSatisfy { mechanism in
+            guard let information = usable[mechanism] else { return false }
+            return information.ulMinKeySize <= profile.publicKeyBytes
+                && profile.publicKeyBytes <= information.ulMaxKeySize
+        }
+    }
+    return PostQuantumSupport(lines: lines, supportedProfiles: Set(supportedProfiles.map(\.idOffset)))
 }
 
-private func postQuantumIdentifiers(
+private func postQuantumIdentifier(
+    profile: PKCS11RSSmokePQCProfile,
     tokenLabel: String
-) -> (mlDsa: [UInt8], mlKem: [UInt8], hybridKem: [UInt8]) {
+) -> [UInt8] {
     if isPivTokenLabel(tokenLabel) {
-        // PKCS #11 exposes PIV key references as compact CKA_ID values. The
-        // first three retired key-management slots (raw PIV references 0x82,
-        // 0x83, and 0x84) are therefore IDs 5, 6, and 7 at this API boundary.
-        return ([5], [6], [7])
+        // Compact PKCS #11 IDs 5–16 map to retired PIV slots 0x82–0x8D.
+        return [5 + profile.idOffset]
     }
     if isYubiHsmTokenLabel(tokenLabel) {
-        return ([0x7e, 0x20], [0x7e, 0x21], [0x7e, 0x22])
+        return [0x7e, 0x20 + profile.idOffset]
     }
-    return (
-        Array("iphone-smoke-ml-dsa-87".utf8),
-        Array("iphone-smoke-ml-kem-1024".utf8),
-        Array("iphone-smoke-mlkem768-x25519".utf8)
-    )
+    return Array(("iphone-smoke-" + String(cString: profile.idSuffix)).utf8)
 }
 
 private func resolvePostQuantumPair(
@@ -1566,6 +1504,23 @@ private func resolvePostQuantumPair(
         )
     }
     if let publicKey = foundPublic.object, let privateKey = foundPrivate.object {
+        if let parameterSet {
+            for object in [publicKey, privateKey] {
+                let read = attributeValue(
+                    session: session, object: object, type: CK_ATTRIBUTE_TYPE(CKA_PARAMETER_SET)
+                )
+                guard read.result == CKR_OK, let value = read.value,
+                      value.count == MemoryLayout<CK_ULONG>.size,
+                      value.withUnsafeBytes({ $0.loadUnaligned(as: CK_ULONG.self) }) == parameterSet else {
+                    return PostQuantumPair(
+                        result: read.result == CKR_OK ? CK_RV(CKR_KEY_TYPE_INCONSISTENT) : read.result,
+                        publicKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
+                        privateKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
+                        status: "reserved identifier has a different or unreadable parameter set"
+                    )
+                }
+            }
+        }
         return PostQuantumPair(
             result: CK_RV(CKR_OK),
             publicKey: publicKey,
@@ -1581,13 +1536,15 @@ private func resolvePostQuantumPair(
             status: "keypair missing after SO provisioning; USER phase will not generate"
         )
     }
-    let cleared = deleteObjects(session: session, identifier: identifier)
-    guard cleared.result == CKR_OK else {
+    let occupied = findObject(session: session, identifier: identifier)
+    guard occupied.result == CKR_OK, occupied.object == nil else {
         return PostQuantumPair(
-            result: cleared.result,
+            result: occupied.result == CKR_OK ? CK_RV(CKR_TEMPLATE_INCONSISTENT) : occupied.result,
             publicKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
             privateKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
-            status: "failed to clear reserved identifier"
+            status: occupied.result == CKR_OK
+                ? "reserved identifier is occupied; existing objects preserved"
+                : "reserved identifier search failed"
         )
     }
 
@@ -1617,13 +1574,7 @@ private func resolvePostQuantumPair(
         publicKey: generated.publicKey,
         privateKey: generated.privateKey,
         status: generated.result == CKR_OK
-            ? (cleared.count == 0
-                ? String(format: "generated in %.3f ms", milliseconds)
-                : String(
-                    format: "replaced %d object(s), generated in %.3f ms",
-                    cleared.count,
-                    milliseconds
-                ))
+            ? String(format: "generated in %.3f ms", milliseconds)
             : "C_GenerateKeyPair failed in \(sessionStateDescription(generationState.state))"
     )
 }
@@ -1637,150 +1588,66 @@ private func exercisePostQuantumMechanisms(
     reportPairStatus: Bool = true
 ) -> [String] {
     var lines = ["", "PQC functional smoke test:"]
-    let identifiers = postQuantumIdentifiers(tokenLabel: tokenLabel)
-
-    if support.mlDsa {
+    for profile in postQuantumProfiles {
+        let name = String(cString: profile.name)
+        guard support.supportedProfiles.contains(profile.idOffset) else {
+            lines.append("  \(name) skipped: slot does not advertise the required flags and key size")
+            continue
+        }
+        let signing = profile.operationFlags & CK_FLAGS(CKF_SIGN) != 0
         let pair = resolvePostQuantumPair(
             session: session,
-            keyType: CK_KEY_TYPE(CKK_ML_DSA),
-            identifier: identifiers.mlDsa,
-            mechanismType: CK_MECHANISM_TYPE(CKM_ML_DSA_KEY_PAIR_GEN),
-            parameterSet: CK_ULONG(CKP_ML_DSA_87),
-            label: postQuantumMlDsaLabel,
-            publicUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_VERIFY),
-            privateUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_SIGN),
+            keyType: profile.keyType,
+            identifier: postQuantumIdentifier(profile: profile, tokenLabel: tokenLabel),
+            mechanismType: profile.generation,
+            parameterSet: profile.parameterSet == 0 ? nil : profile.parameterSet,
+            label: "iPhone smoke \(name)",
+            publicUsageAttribute: CK_ATTRIBUTE_TYPE(signing ? CKA_VERIFY : CKA_ENCAPSULATE),
+            privateUsageAttribute: CK_ATTRIBUTE_TYPE(signing ? CKA_SIGN : CKA_DECAPSULATE),
             allowGeneration: allowGeneration
         )
-        if pair.result == CKR_OK {
-            if reportPairStatus {
-                lines.append("  ML-DSA-87 \(pair.status)")
-            }
-            if performOperations {
-                let exercised = exerciseMlDsa(
-                    session: session,
-                    publicKey: pair.publicKey,
-                    privateKey: pair.privateKey
-                )
-                if exercised.result == CKR_OK {
-                    lines.append(
-                        String(
-                            format: "  ML-DSA-87 sign %.3f ms, verify %.3f ms (%d-byte signature)",
-                            exercised.signMilliseconds,
-                            exercised.verifyMilliseconds,
-                            exercised.signatureLength
-                        )
-                    )
-                } else {
-                    lines.append(
-                        "  advertised ML-DSA failed at \(exercised.operation): \(returnValueDescription(exercised.result))"
-                    )
-                }
+        guard pair.result == CKR_OK else {
+            lines.append("  advertised \(name) failed: \(pair.status): \(returnValueDescription(pair.result))")
+            continue
+        }
+        if reportPairStatus {
+            lines.append("  \(name) \(pair.status)")
+        }
+        guard performOperations else { continue }
+        if signing {
+            let exercised = exercisePostQuantumSignature(
+                session: session,
+                publicKey: pair.publicKey,
+                privateKey: pair.privateKey,
+                mechanismType: profile.operation
+            )
+            if exercised.result == CKR_OK {
+                lines.append(String(
+                    format: "  %@ sign %.3f ms, verify %.3f ms (%d-byte signature)",
+                    name, exercised.signMilliseconds, exercised.verifyMilliseconds,
+                    exercised.signatureLength
+                ))
+            } else {
+                lines.append("  advertised \(name) failed at \(exercised.operation): \(returnValueDescription(exercised.result))")
             }
         } else {
-            lines.append(
-                "  advertised ML-DSA failed: \(pair.status): \(returnValueDescription(pair.result))"
+            let exercised = exerciseKem(
+                session: session,
+                publicKey: pair.publicKey,
+                privateKey: pair.privateKey,
+                mechanismType: profile.operation,
+                constructionName: name
             )
+            if exercised.result == CKR_OK {
+                lines.append(String(
+                    format: "  %@ encapsulate %.3f ms, decapsulate %.3f ms (%d-byte ciphertext, shared secret matched)",
+                    name, exercised.encapsulateMilliseconds, exercised.decapsulateMilliseconds,
+                    exercised.ciphertextLength
+                ))
+            } else {
+                lines.append("  advertised \(name) failed at \(exercised.operation): \(returnValueDescription(exercised.result))")
+            }
         }
-    } else {
-        lines.append("  ML-DSA functional test skipped: required mechanism flags not advertised")
-    }
-
-    if support.mlKem {
-        let pair = resolvePostQuantumPair(
-            session: session,
-            keyType: CK_KEY_TYPE(CKK_ML_KEM),
-            identifier: identifiers.mlKem,
-            mechanismType: CK_MECHANISM_TYPE(CKM_ML_KEM_KEY_PAIR_GEN),
-            parameterSet: CK_ULONG(CKP_ML_KEM_1024),
-            label: postQuantumMlKemLabel,
-            publicUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_ENCAPSULATE),
-            privateUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_DECAPSULATE),
-            allowGeneration: allowGeneration
-        )
-        if pair.result == CKR_OK {
-            if reportPairStatus {
-                lines.append("  ML-KEM-1024 \(pair.status)")
-            }
-            if performOperations {
-                let exercised = exerciseKem(
-                    session: session,
-                    publicKey: pair.publicKey,
-                    privateKey: pair.privateKey,
-                    mechanismType: CK_MECHANISM_TYPE(CKM_ML_KEM),
-                    constructionName: "ML-KEM-1024"
-                )
-                if exercised.result == CKR_OK {
-                    lines.append(
-                        String(
-                            format: "  ML-KEM-1024 encapsulate %.3f ms, decapsulate %.3f ms (%d-byte ciphertext, shared secret matched)",
-                            exercised.encapsulateMilliseconds,
-                            exercised.decapsulateMilliseconds,
-                            exercised.ciphertextLength
-                        )
-                    )
-                } else {
-                    lines.append(
-                        "  advertised ML-KEM failed at \(exercised.operation): \(returnValueDescription(exercised.result))"
-                    )
-                }
-            }
-        } else {
-            lines.append(
-                "  advertised ML-KEM failed: \(pair.status): \(returnValueDescription(pair.result))"
-            )
-        }
-    } else {
-        lines.append("  ML-KEM functional test skipped: required mechanism flags not advertised")
-    }
-
-    if support.hybridKem {
-        let pair = resolvePostQuantumPair(
-            session: session,
-            keyType: ckkMlKem768X25519,
-            identifier: identifiers.hybridKem,
-            mechanismType: ckmMlKem768X25519KeyPairGen,
-            parameterSet: nil,
-            label: postQuantumHybridKemLabel,
-            publicUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_ENCAPSULATE),
-            privateUsageAttribute: CK_ATTRIBUTE_TYPE(CKA_DECAPSULATE),
-            allowGeneration: allowGeneration
-        )
-        if pair.result == CKR_OK {
-            if reportPairStatus {
-                lines.append("  MLKEM768-X25519 \(pair.status)")
-            }
-            if performOperations {
-                let exercised = exerciseKem(
-                    session: session,
-                    publicKey: pair.publicKey,
-                    privateKey: pair.privateKey,
-                    mechanismType: ckmMlKem768X25519,
-                    constructionName: "MLKEM768-X25519"
-                )
-                if exercised.result == CKR_OK {
-                    lines.append(
-                        String(
-                            format: "  MLKEM768-X25519 encapsulate %.3f ms, decapsulate %.3f ms (%d-byte ciphertext, shared secret matched)",
-                            exercised.encapsulateMilliseconds,
-                            exercised.decapsulateMilliseconds,
-                            exercised.ciphertextLength
-                        )
-                    )
-                } else {
-                    lines.append(
-                        "  advertised MLKEM768-X25519 failed at \(exercised.operation): \(returnValueDescription(exercised.result))"
-                    )
-                }
-            }
-        } else {
-            lines.append(
-                "  advertised MLKEM768-X25519 failed: \(pair.status): \(returnValueDescription(pair.result))"
-            )
-        }
-    } else {
-        lines.append(
-            "  MLKEM768-X25519 functional test skipped: required mechanism flags not advertised"
-        )
     }
     return lines
 }

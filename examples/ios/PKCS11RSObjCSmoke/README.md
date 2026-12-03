@@ -71,28 +71,20 @@ After logins, the inventory queries `PKCS11RS_GetSecureChannel` and
 when no channel or credential is available. These queries do not
 log into additional applets and do not depend on PQC support.
 
-Every slot receives the same six-entry post-quantum mechanism report:
-`CKM_ML_DSA_KEY_PAIR_GEN`, `CKM_ML_DSA`,
-`CKM_ML_KEM_KEY_PAIR_GEN`, `CKM_ML_KEM`,
-`CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN`, and
-`CKM_PKCS11RS_MLKEM768_X25519`. The report includes all mechanism flags,
-`CKF_HW`, the key-size range, and whether the flags required by the smoke
-operation are present.
+The [shared PQC profile table](../SmokePQCProfiles.h) drives both apps.
+It covers all three standalone ML-DSA and ML-KEM parameter sets, all three
+[RFC 10073 composite signatures](../../../docs/post-quantum-hybrid-signatures.md),
+and all three [hybrid KEMs](../../../docs/post-quantum-hybrid-key-exchange.md).
+The report shows generation and operation flags, including CKF_HW, and key
+size ranges. The functional test signs and verifies a random message or
+encapsulates, decapsulates, and compares the two 32-byte shared secrets.
+It reports timings and actual signature or ciphertext lengths.
 
-The functional cases use persistent ML-DSA-87, ML-KEM-1024, and
-`MLKEM768-X25519` keypairs. ML-DSA signs and verifies a fresh 32-byte random
-message. Both KEM cases encapsulate and decapsulate, request 32-byte
-nonsensitive extractable `CKK_GENERIC_SECRET` session objects, compare their
-`CKA_VALUE` bytes, and destroy the session objects. The hybrid case is the
-exact construction documented in
-[Post-quantum hybrid key exchange](../../../docs/post-quantum-hybrid-key-exchange.md):
-FIPS 203 ML-KEM-768 plus RFC 7748 X25519 with the X-Wing SHA3-256 combiner,
-1216-byte public keys, 1120-byte ciphertexts, and 32-byte shared secrets.
-
-Persistent identifiers match the Swift client: PIV IDs `5`, `6`, and `7`
-for retired references `0x82`, `0x83`, and `0x84`; YubiHSM IDs `0x7e20`,
-`0x7e21`, and `0x7e22`; and descriptive byte-string IDs for other
-providers.
+The apps share persistent PIV IDs 5–16 and YubiHSM IDs 0x7e20–0x7e2b,
+including the original three smoke IDs. An authorized session reuses a
+matching keypair or generates one at an empty ID. An occupied ID with a
+mismatched or incomplete keypair is preserved. Use lab tokens with the
+[smoke IDs reserved](../PKCS11RSPhoneSmoke/README.md).
 
 The FIDO2 PreviewSign flow creates or reuses the persisted registration and
 ARKG-P256 derived-key wrapper, requests `C_Login(CKU_CONTEXT_SPECIFIC)`, projects
