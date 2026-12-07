@@ -2027,27 +2027,12 @@ pub(crate) fn derive_key(
         if matches!(kdf, EcdhKdf::Null) {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
-        let shared_data = unsafe {
-            from_raw_parts(
-                parameters.pSharedData as *const u8,
-                parameters.ulSharedDataLen as usize,
-            )
-        }
-        .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
-        let public_data = unsafe {
-            from_raw_parts(
-                parameters.pPublicData as *const u8,
-                parameters.ulPublicDataLen as usize,
-            )
-        }
-        .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
-        let prefix_data = unsafe {
-            from_raw_parts(
-                parameters.pPrefixData as *const u8,
-                parameters.ulPrefixDataLen as usize,
-            )
-        }
-        .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
+        let shared_data = unsafe { parameters.sharedData.as_slice() }
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
+        let public_data = unsafe { parameters.publicData.as_slice() }
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
+        let prefix_data = unsafe { parameters.prefixData.as_slice() }
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
         (kdf, shared_data, public_data, prefix_data)
     } else {
         if mechanism.ulParameterLen as usize != std::mem::size_of::<CK_ECDH1_DERIVE_PARAMS>() {

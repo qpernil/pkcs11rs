@@ -160,9 +160,9 @@ and call `C_Login` to establish SCP03 before using either function:
 
 ```c
 PKCS11RS_SCP03_KEY_SET keys = {
-  .pEncKey = enc, .ulEncKeyLen = 16,
-  .pMacKey = mac, .ulMacKeyLen = 16,
-  .pDekKey = dek, .ulDekKeyLen = 16,
+  .encKey = { .pValue = enc, .ulValueLen = 16 },
+  .macKey = { .pValue = mac, .ulValueLen = 16 },
+  .dekKey = { .pValue = dek, .ulValueLen = 16 },
 };
 
 CK_RV rv = PKCS11RS_SecurityDomainPutScp03KeySet(

@@ -372,15 +372,36 @@ pub const CKM_PKCS11RS_MLKEM1024_P384: CK_MECHANISM_TYPE =
 
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
+pub struct PKCS11RS_BYTE_BUFFER {
+    pub pValue: *const CK_BYTE,
+    pub ulValueLen: CK_ULONG,
+}
+
+impl PKCS11RS_BYTE_BUFFER {
+    fn from_slice(value: &[CK_BYTE]) -> Self {
+        Self {
+            pValue: value.as_ptr(),
+            ulValueLen: value.len() as CK_ULONG,
+        }
+    }
+
+    /// # Safety
+    /// A nonempty buffer must point to initialized bytes that are readable
+    /// and remain valid and immutable for the lifetime of the returned slice.
+    unsafe fn as_slice(&self) -> Result<&[CK_BYTE], Error> {
+        unsafe { from_raw_parts(self.pValue, self.ulValueLen as usize) }
+    }
+}
+
+#[repr(C)]
+#[derive(Debug, Copy, Clone)]
 pub struct CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
     pub kdf: CK_EC_KDF_TYPE,
-    pub ulSharedDataLen: CK_ULONG,
-    pub pSharedData: CK_BYTE_PTR,
-    pub ulPublicDataLen: CK_ULONG,
-    pub pPublicData: CK_BYTE_PTR,
-    pub ulPrefixDataLen: CK_ULONG,
-    pub pPrefixData: CK_BYTE_PTR,
+    pub sharedData: PKCS11RS_BYTE_BUFFER,
+    pub publicData: PKCS11RS_BYTE_BUFFER,
+    pub prefixData: PKCS11RS_BYTE_BUFFER,
 }
+
 /// Key type used by generated and imported previewSign registration objects.
 pub const CKK_PKCS11RS_PREVIEW_SIGN_REGISTRATION: CK_KEY_TYPE =
     CKK_VENDOR_DEFINED as CK_KEY_TYPE | 0x5053_0001;

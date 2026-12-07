@@ -7,19 +7,17 @@
 extern "C" {
 #endif
 
-typedef struct PKCS11RS_SCP03_KEY_SET {
-  const CK_BYTE *pEncKey;
-  CK_ULONG ulEncKeyLen;
-  const CK_BYTE *pMacKey;
-  CK_ULONG ulMacKeyLen;
-  const CK_BYTE *pDekKey;
-  CK_ULONG ulDekKeyLen;
-} PKCS11RS_SCP03_KEY_SET;
-
+/* Caller-owned, read-only bytes borrowed for the duration of the call. */
 typedef struct PKCS11RS_BYTE_BUFFER {
   const CK_BYTE *pValue;
   CK_ULONG ulValueLen;
 } PKCS11RS_BYTE_BUFFER;
+
+typedef struct PKCS11RS_SCP03_KEY_SET {
+  PKCS11RS_BYTE_BUFFER encKey;
+  PKCS11RS_BYTE_BUFFER macKey;
+  PKCS11RS_BYTE_BUFFER dekKey;
+} PKCS11RS_SCP03_KEY_SET;
 
 #define PKCS11RS_YUBICO_BASE_VENDOR 0x59554200UL
 #define CKK_YUBICO_AES128_CCM_WRAP \
@@ -119,12 +117,9 @@ typedef struct PKCS11RS_BYTE_BUFFER {
 
 typedef struct CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
   CK_EC_KDF_TYPE kdf;
-  CK_ULONG ulSharedDataLen;
-  CK_BYTE_PTR pSharedData;
-  CK_ULONG ulPublicDataLen;
-  CK_BYTE_PTR pPublicData;
-  CK_ULONG ulPrefixDataLen;
-  CK_BYTE_PTR pPrefixData;
+  PKCS11RS_BYTE_BUFFER sharedData;
+  PKCS11RS_BYTE_BUFFER publicData;
+  PKCS11RS_BYTE_BUFFER prefixData;
 } CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS;
 
 typedef CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS CK_PTR

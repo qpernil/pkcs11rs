@@ -562,12 +562,9 @@ impl Pkcs11Auth for ProviderSession {
             } => {
                 let mut params = CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
                     kdf: CKD_SHA256_KDF as _,
-                    pSharedData: shared_info.as_ptr().cast_mut(),
-                    ulSharedDataLen: shared_info.len() as _,
-                    pPublicData: peer.as_ptr().cast_mut(),
-                    ulPublicDataLen: peer.len() as _,
-                    pPrefixData: prefix.as_ptr().cast_mut(),
-                    ulPrefixDataLen: prefix.len() as _,
+                    sharedData: PKCS11RS_BYTE_BUFFER::from_slice(shared_info),
+                    publicData: PKCS11RS_BYTE_BUFFER::from_slice(peer),
+                    prefixData: PKCS11RS_BYTE_BUFFER::from_slice(prefix),
                 };
                 self.derive_raw(
                     base,

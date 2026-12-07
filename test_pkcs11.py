@@ -414,21 +414,18 @@ class CKM_YUBICO_AES_CCM_WRAP_PARAMS(ctypes.Structure):
     _fields_ = [("format", CK_ULONG)]
 
 
-class PKCS11RS_SCP03_KEY_SET(ctypes.Structure):
-    _fields_ = [
-        ("pEncKey", ctypes.POINTER(CK_BYTE)),
-        ("ulEncKeyLen", CK_ULONG),
-        ("pMacKey", ctypes.POINTER(CK_BYTE)),
-        ("ulMacKeyLen", CK_ULONG),
-        ("pDekKey", ctypes.POINTER(CK_BYTE)),
-        ("ulDekKeyLen", CK_ULONG),
-    ]
-
-
 class PKCS11RS_BYTE_BUFFER(ctypes.Structure):
     _fields_ = [
         ("pValue", ctypes.POINTER(CK_BYTE)),
         ("ulValueLen", CK_ULONG),
+    ]
+
+
+class PKCS11RS_SCP03_KEY_SET(ctypes.Structure):
+    _fields_ = [
+        ("encKey", PKCS11RS_BYTE_BUFFER),
+        ("macKey", PKCS11RS_BYTE_BUFFER),
+        ("dekKey", PKCS11RS_BYTE_BUFFER),
     ]
 
 
@@ -461,12 +458,9 @@ class CK_ECDH1_DERIVE_PARAMS(ctypes.Structure):
 class CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS(ctypes.Structure):
     _fields_ = [
         ("kdf", CK_ULONG),
-        ("ulSharedDataLen", CK_ULONG),
-        ("pSharedData", ctypes.POINTER(CK_BYTE)),
-        ("ulPublicDataLen", CK_ULONG),
-        ("pPublicData", ctypes.POINTER(CK_BYTE)),
-        ("ulPrefixDataLen", CK_ULONG),
-        ("pPrefixData", ctypes.POINTER(CK_BYTE)),
+        ("sharedData", PKCS11RS_BYTE_BUFFER),
+        ("publicData", PKCS11RS_BYTE_BUFFER),
+        ("prefixData", PKCS11RS_BYTE_BUFFER),
     ]
 
 
@@ -6290,7 +6284,11 @@ class Pkcs11AbiTests(unittest.TestCase):
         enc = (CK_BYTE * 16)(*range(16))
         mac = (CK_BYTE * 16)(*range(16, 32))
         dek = (CK_BYTE * 16)(*range(32, 48))
-        keys = PKCS11RS_SCP03_KEY_SET(enc, len(enc), mac, len(mac), dek, len(dek))
+        keys = PKCS11RS_SCP03_KEY_SET(
+            PKCS11RS_BYTE_BUFFER(enc, len(enc)),
+            PKCS11RS_BYTE_BUFFER(mac, len(mac)),
+            PKCS11RS_BYTE_BUFFER(dek, len(dek)),
+        )
         self.assertEqual(
             self.lib.PKCS11RS_SecurityDomainPutScp03KeySet(
                 session.value, 2, 0, ctypes.byref(keys)
@@ -6299,7 +6297,7 @@ class Pkcs11AbiTests(unittest.TestCase):
         )
         self.login_session(session.value)
         short_keys = PKCS11RS_SCP03_KEY_SET(
-            enc, len(enc) - 1, mac, len(mac), dek, len(dek)
+            PKCS11RS_BYTE_BUFFER(enc, len(enc) - 1), keys.macKey, keys.dekKey
         )
         self.assertEqual(
             self.lib.PKCS11RS_SecurityDomainPutScp03KeySet(
@@ -6335,7 +6333,8 @@ class Pkcs11AbiTests(unittest.TestCase):
         )
         self.login_session(session.value)
         key = (CK_BYTE * 16)(*range(16))
-        keys = PKCS11RS_SCP03_KEY_SET(key, len(key), key, len(key), key, len(key))
+        key_buffer = PKCS11RS_BYTE_BUFFER(key, len(key))
+        keys = PKCS11RS_SCP03_KEY_SET(key_buffer, key_buffer, key_buffer)
         self.assertEqual(
             self.lib.PKCS11RS_SecurityDomainPutScp03KeySet(
                 session.value, 2, 0, ctypes.byref(keys)
@@ -8966,28 +8965,15 @@ fn main() {
             CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS,
             56,
             8,
-            {
-                "kdf": 0,
-                "ulSharedDataLen": 8,
-                "pSharedData": 16,
-                "ulPublicDataLen": 24,
-                "pPublicData": 32,
-                "ulPrefixDataLen": 40,
-                "pPrefixData": 48,
-            },
-            llp64=(
-                48,
-                8,
-                {
-                    "kdf": 0,
-                    "ulSharedDataLen": 4,
-                    "pSharedData": 8,
-                    "ulPublicDataLen": 16,
-                    "pPublicData": 24,
-                    "ulPrefixDataLen": 32,
-                    "pPrefixData": 40,
-                },
-            ),
+            {"kdf": 0, "sharedData": 8, "publicData": 24, "prefixData": 40},
+        )
+
+    def test_layout_pkcs11rs_byte_buffer_and_scp03_key_set(self) -> None:
+        self.assert_layout(
+            PKCS11RS_BYTE_BUFFER, 16, 8, {"pValue": 0, "ulValueLen": 8}
+        )
+        self.assert_layout(
+            PKCS11RS_SCP03_KEY_SET, 48, 8, {"encKey": 0, "macKey": 16, "dekKey": 32}
         )
 
     def test_layout_pkcs11rs_platform_credential_info(self) -> None:
@@ -9771,12 +9757,9 @@ fn main() {
         prefix_data = (CK_BYTE * 1)(0x02)
         parameters = CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS(
             CKD_SHA256_KDF,
-            len(shared_data),
-            shared_data,
-            len(public_data),
-            public_data,
-            len(prefix_data),
-            prefix_data,
+            PKCS11RS_BYTE_BUFFER(shared_data, len(shared_data)),
+            PKCS11RS_BYTE_BUFFER(public_data, len(public_data)),
+            PKCS11RS_BYTE_BUFFER(prefix_data, len(prefix_data)),
         )
         mechanism = CK_MECHANISM(
             CKM_PKCS11RS_PREFIXED_ECDH_DERIVE,

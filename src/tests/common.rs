@@ -8156,8 +8156,8 @@ fn yubihsm_montgomery_two_way_derive(
     if let Some(expected) = expected_second_public {
         assert_eq!(&public_data[2..], expected);
     }
-    let mut prefix = [0x11; 32];
-    let mut shared_data = [0x3c, 0x88, 0x10];
+    let prefix = [0x11; 32];
+    let shared_data = [0x3c, 0x88, 0x10];
     let mut parameters = CK_ECDH1_DERIVE_PARAMS {
         kdf: CKD_NULL as CK_EC_KDF_TYPE,
         pSharedData: ::std::ptr::null_mut(),
@@ -8167,12 +8167,9 @@ fn yubihsm_montgomery_two_way_derive(
     };
     let mut protected_parameters = crate::CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
         kdf: CKD_SHA256_KDF as CK_EC_KDF_TYPE,
-        ulSharedDataLen: shared_data.len() as CK_ULONG,
-        pSharedData: shared_data.as_mut_ptr(),
-        ulPublicDataLen: public_data.len() as CK_ULONG,
-        pPublicData: public_data.as_mut_ptr(),
-        ulPrefixDataLen: prefix.len() as CK_ULONG,
-        pPrefixData: prefix.as_mut_ptr(),
+        sharedData: crate::PKCS11RS_BYTE_BUFFER::from_slice(&shared_data),
+        publicData: crate::PKCS11RS_BYTE_BUFFER::from_slice(&public_data),
+        prefixData: crate::PKCS11RS_BYTE_BUFFER::from_slice(&prefix),
     };
     let mut mechanism = if protected {
         CK_MECHANISM {
@@ -8193,12 +8190,7 @@ fn yubihsm_montgomery_two_way_derive(
     if protected {
         let mut null_parameters = crate::CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
             kdf: CKD_NULL as CK_EC_KDF_TYPE,
-            ulSharedDataLen: shared_data.len() as CK_ULONG,
-            pSharedData: shared_data.as_mut_ptr(),
-            ulPublicDataLen: public_data.len() as CK_ULONG,
-            pPublicData: public_data.as_mut_ptr(),
-            ulPrefixDataLen: prefix.len() as CK_ULONG,
-            pPrefixData: prefix.as_mut_ptr(),
+            ..protected_parameters
         };
         let mut null_mechanism = CK_MECHANISM {
             mechanism: crate::CKM_PKCS11RS_PREFIXED_ECDH_DERIVE,
@@ -8397,13 +8389,8 @@ fn yubihsm_montgomery_two_way_derive(
         ulPublicDataLen: reverse_public_data.len() as CK_ULONG,
     };
     let mut reverse_protected_parameters = crate::CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
-        kdf: CKD_SHA256_KDF as CK_EC_KDF_TYPE,
-        ulSharedDataLen: shared_data.len() as CK_ULONG,
-        pSharedData: shared_data.as_mut_ptr(),
-        ulPublicDataLen: reverse_public_data.len() as CK_ULONG,
-        pPublicData: reverse_public_data.as_mut_ptr(),
-        ulPrefixDataLen: prefix.len() as CK_ULONG,
-        pPrefixData: prefix.as_mut_ptr(),
+        publicData: crate::PKCS11RS_BYTE_BUFFER::from_slice(&reverse_public_data),
+        ..protected_parameters
     };
     let mut reverse_mechanism = if protected {
         CK_MECHANISM {

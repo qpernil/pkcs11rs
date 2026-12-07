@@ -17,14 +17,14 @@ selection order and protocol-specific security properties.
 ```c
 typedef struct CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS {
   CK_EC_KDF_TYPE kdf;
-  CK_ULONG ulSharedDataLen;
-  CK_BYTE_PTR pSharedData;
-  CK_ULONG ulPublicDataLen;
-  CK_BYTE_PTR pPublicData;
-  CK_ULONG ulPrefixDataLen;
-  CK_BYTE_PTR pPrefixData;
+  PKCS11RS_BYTE_BUFFER sharedData;
+  PKCS11RS_BYTE_BUFFER publicData;
+  PKCS11RS_BYTE_BUFFER prefixData;
 } CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS;
 ```
+
+Each `PKCS11RS_BYTE_BUFFER` gives a pointer to caller-owned, read-only bytes
+and their length in bytes.
 
 For the HSM-held private key `d`, peer public key `Q`, prefix `P`, shared data
 `S`, and requested derived-key length `L`, the operation is:
@@ -35,10 +35,11 @@ block_i = Hash(P || Z || I2OSP(i, 4) || S), i = 1, 2, ...
 output  = leftmost L bytes of block_1 || block_2 || ...
 ```
 
-This is ANSI X9.63 over the composite secret `P || Z`. `pPrefixData` therefore
-precedes the protected ECDH result, while `pSharedData` follows the four-byte
-X9.63 counter. Empty prefix and shared-data fields are valid. `CKD_NULL` and
-the differently ordered SP 800-56A KDF selectors are rejected.
+This is ANSI X9.63 over the composite secret `P || Z`. The bytes in
+`prefixData` precede the protected ECDH result, and the bytes in `sharedData`
+follow the four-byte X9.63 counter. Empty prefix and shared-data buffers are
+valid. The mechanism rejects `CKD_NULL` and the differently ordered
+SP 800-56A KDF selectors.
 
 The accepted X9.63 selectors are the ordinary SHA-1, SHA-224, SHA-256,
 SHA-384, SHA-512, SHA3-224, SHA3-256, SHA3-384, and SHA3-512 `CKD_*_KDF`

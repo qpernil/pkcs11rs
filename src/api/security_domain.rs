@@ -2,18 +2,9 @@ use crate::*;
 
 #[repr(C)]
 pub struct PKCS11RS_SCP03_KEY_SET {
-    pub pEncKey: *const CK_BYTE,
-    pub ulEncKeyLen: CK_ULONG,
-    pub pMacKey: *const CK_BYTE,
-    pub ulMacKeyLen: CK_ULONG,
-    pub pDekKey: *const CK_BYTE,
-    pub ulDekKeyLen: CK_ULONG,
-}
-
-#[repr(C)]
-pub struct PKCS11RS_BYTE_BUFFER {
-    pub pValue: *const CK_BYTE,
-    pub ulValueLen: CK_ULONG,
+    pub encKey: PKCS11RS_BYTE_BUFFER,
+    pub macKey: PKCS11RS_BYTE_BUFFER,
+    pub dekKey: PKCS11RS_BYTE_BUFFER,
 }
 
 ffi_entry_point! {
@@ -43,9 +34,9 @@ fn security_domain_put_scp03_key_set(
     keys: *const PKCS11RS_SCP03_KEY_SET,
 ) -> Result<(), Error> {
     let keys = unsafe { _as_ref(keys) }?;
-    let enc = unsafe { from_raw_parts(keys.pEncKey, keys.ulEncKeyLen as usize) }?;
-    let mac = unsafe { from_raw_parts(keys.pMacKey, keys.ulMacKeyLen as usize) }?;
-    let dek = unsafe { from_raw_parts(keys.pDekKey, keys.ulDekKeyLen as usize) }?;
+    let enc = unsafe { keys.encKey.as_slice() }?;
+    let mac = unsafe { keys.macKey.as_slice() }?;
+    let dek = unsafe { keys.dekKey.as_slice() }?;
     if [enc, mac, dek].iter().any(|key| key.len() != 16) {
         return Err(CKR_KEY_SIZE_RANGE.into());
     }
@@ -332,10 +323,7 @@ fn copy_buffers(
 ) -> Result<Vec<Vec<u8>>, Error> {
     unsafe { from_raw_parts(buffers, count as usize) }?
         .iter()
-        .map(|buffer| {
-            unsafe { from_raw_parts(buffer.pValue, buffer.ulValueLen as usize) }
-                .map(|value| value.to_vec())
-        })
+        .map(|buffer| unsafe { buffer.as_slice() }.map(|value| value.to_vec()))
         .collect()
 }
 

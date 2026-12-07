@@ -993,7 +993,8 @@ class HeaderExtensionHardwareTests(abi.HsmAuthExportLifecycleMixin, unittest.Tes
 
         session = initialize_scp(255)
         key = self.buffer(bytes(range(0x40, 0x50)))
-        keys = abi.PKCS11RS_SCP03_KEY_SET(key, 16, key, 16, key, 16)
+        key_buffer = abi.PKCS11RS_BYTE_BUFFER(key, len(key))
+        keys = abi.PKCS11RS_SCP03_KEY_SET(key_buffer, key_buffer, key_buffer)
         recovery_path = self.report_path.with_name("header-test-scp03-recovery.json")
         recovery_path.write_text(json.dumps({"version": 1, "slots": {"serials": [self.yubikey]},
             "ccid": {"applications": ["issuer-sd"], "secure_channel": "scp03"},
