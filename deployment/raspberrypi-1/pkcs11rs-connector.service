@@ -1,13 +1,15 @@
 [Unit]
 Description=PKCS11RS virtual YubiHSM connector
 After=network.target
+AssertPathExists=/var/lib/pkcs11rs-connector/virtual-yubihsm-99000002/yubihsm-99000002.cbor
 
 [Service]
 Type=simple
 DynamicUser=true
 StateDirectory=pkcs11rs-connector
 StateDirectoryMode=0700
-ExecStart=/usr/local/bin/pkcs11rs-connector --listen 127.0.0.1:12345 --hardware-discovery false --virtual-yubihsm 99000002=/var/lib/pkcs11rs-connector/virtual-yubihsm-99000002
+ExecStartPre=/usr/bin/test -s /var/lib/pkcs11rs-connector/virtual-yubihsm-99000002/yubihsm-99000002.cbor
+ExecStart=/usr/local/bin/pkcs11rs-connector --listen 0.0.0.0:12345 --allow-insecure-http --hardware-discovery false --virtual-yubihsm 99000002=/var/lib/pkcs11rs-connector/virtual-yubihsm-99000002
 Environment=RUST_LOG=pkcs11rs_connector=info
 Restart=on-failure
 RestartSec=2s

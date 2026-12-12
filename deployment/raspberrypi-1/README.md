@@ -11,6 +11,11 @@ Use the checked-in Linux AArch64 release binary from the canonical Git
 checkout. Fetch the verified revision before installing. The Pi needs no Rust
 toolchain for installation or operation.
 
+Before enabling the forwarded listener, bootstrap the HSM over loopback
+through SSH. Enroll both phone public keys with their public projections and
+verify that key `0001` is limited to `get-opaque` with no delegated
+capabilities. The service requires a nonempty state file at startup.
+
 ```sh
 (cd prebuilt/aarch64 && sha256sum -c SHA256SUMS)
 sudo install -m 0755 prebuilt/aarch64/pkcs11rs-connector /usr/local/bin/pkcs11rs-connector
@@ -23,10 +28,10 @@ systemctl is-active pkcs11rs-connector
 curl --fail http://127.0.0.1:12345/v1/devices
 ```
 
-The inventory should report serial `99000002` as claimed. The service listens on
-`127.0.0.1:12345`. Clients outside the Pi use an authenticated tunnel or a
-controlled proxy to reach it. For the iOS smoke apps, use the reachable
-connector URL in their `PKCS11RS_YUBIHSM_URLS` launch environment.
+The inventory should report serial `99000002` as claimed. The test service
+listens on IPv4 port `12345` and serves the embedded HSM with USB discovery
+disabled. The lab port forward provides the HTTP endpoint used by the iOS
+smoke apps.
 
 ## Update the prebuilt
 
