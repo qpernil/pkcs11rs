@@ -19,9 +19,10 @@ cargo build --locked --release -p pkcs11rs-connector \
 
 First-party path dependencies must also be clean, published Git checkouts.
 The [bench record](https://github.com/qpernil/raspberry-pi-i2c-target/blob/main/docs/bench-validation-2026-11-01.json)
-records the tested source revisions and installed binary hash. There is no
-committed connector prebuilt. Build changes on build-host; do not run Rust builds
-on the two Pi3 target machines.
+records the tested source revisions and installed binary hash. Build this
+USB/I2C service on build-host. The
+[embedded connector profile for Raspberry Pi](../raspberrypi-1/README.md) uses
+its checked-in AArch64 binary.
 
 When enabled, both I2C targets persist across service restarts: serial
 `24000001` at `0x24` uses controller GPIO23, and serial `25000002` at `0x25`
