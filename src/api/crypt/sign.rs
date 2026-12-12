@@ -766,6 +766,9 @@ fn signature_output_length(operation: &SignatureOperation) -> Result<usize, Erro
             piv::Algorithm::CompositeMlDsa87P384 => {
                 CompositeMlDsaConstruction::MlDsa87P384.signature_max_length()
             }
+            piv::Algorithm::CompositeMlDsa44Ed25519 => {
+                CompositeMlDsaConstruction::MlDsa44Ed25519.signature_max_length()
+            }
             piv::Algorithm::MlDsa44 => MlDsaParameterSet::MlDsa44.signature_length(),
             piv::Algorithm::MlDsa65 => MlDsaParameterSet::MlDsa65.signature_length(),
             piv::Algorithm::MlDsa87 => MlDsaParameterSet::MlDsa87.signature_length(),

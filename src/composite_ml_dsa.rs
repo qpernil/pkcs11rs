@@ -8,6 +8,7 @@ pub(crate) fn composite_ml_dsa_mechanism(
         CKM_PKCS11RS_MLDSA44_P256 => Some(CompositeMlDsaConstruction::MlDsa44P256),
         CKM_PKCS11RS_MLDSA65_P384 => Some(CompositeMlDsaConstruction::MlDsa65P384),
         CKM_PKCS11RS_MLDSA87_P384 => Some(CompositeMlDsaConstruction::MlDsa87P384),
+        CKM_PKCS11RS_MLDSA44_ED25519 => Some(CompositeMlDsaConstruction::MlDsa44Ed25519),
         _ => None,
     }
 }
@@ -19,6 +20,9 @@ pub(crate) fn composite_ml_dsa_generation(
         CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN => Some(CompositeMlDsaConstruction::MlDsa44P256),
         CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN => Some(CompositeMlDsaConstruction::MlDsa65P384),
         CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN => Some(CompositeMlDsaConstruction::MlDsa87P384),
+        CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN => {
+            Some(CompositeMlDsaConstruction::MlDsa44Ed25519)
+        }
         _ => None,
     }
 }
@@ -28,6 +32,7 @@ pub(crate) fn composite_ml_dsa_key_type(construction: CompositeMlDsaConstruction
         CompositeMlDsaConstruction::MlDsa44P256 => CKK_PKCS11RS_MLDSA44_P256,
         CompositeMlDsaConstruction::MlDsa65P384 => CKK_PKCS11RS_MLDSA65_P384,
         CompositeMlDsaConstruction::MlDsa87P384 => CKK_PKCS11RS_MLDSA87_P384,
+        CompositeMlDsaConstruction::MlDsa44Ed25519 => CKK_PKCS11RS_MLDSA44_ED25519,
     }
 }
 
@@ -38,6 +43,7 @@ pub(crate) fn composite_ml_dsa_operation(
         CompositeMlDsaConstruction::MlDsa44P256 => CKM_PKCS11RS_MLDSA44_P256,
         CompositeMlDsaConstruction::MlDsa65P384 => CKM_PKCS11RS_MLDSA65_P384,
         CompositeMlDsaConstruction::MlDsa87P384 => CKM_PKCS11RS_MLDSA87_P384,
+        CompositeMlDsaConstruction::MlDsa44Ed25519 => CKM_PKCS11RS_MLDSA44_ED25519,
     }
 }
 
@@ -48,6 +54,7 @@ pub(crate) fn composite_ml_dsa_keypair(
         CompositeMlDsaConstruction::MlDsa44P256 => CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN,
         CompositeMlDsaConstruction::MlDsa65P384 => CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN,
         CompositeMlDsaConstruction::MlDsa87P384 => CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
+        CompositeMlDsaConstruction::MlDsa44Ed25519 => CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN,
     }
 }
 
@@ -56,6 +63,7 @@ pub(crate) fn yubihsm_composite_ml_dsa(algorithm: u8) -> Option<CompositeMlDsaCo
         68 => Some(CompositeMlDsaConstruction::MlDsa44P256),
         69 => Some(CompositeMlDsaConstruction::MlDsa65P384),
         70 => Some(CompositeMlDsaConstruction::MlDsa87P384),
+        71 => Some(CompositeMlDsaConstruction::MlDsa44Ed25519),
         _ => None,
     }
 }
@@ -65,6 +73,7 @@ pub(crate) fn yubihsm_composite_ml_dsa_algorithm(construction: CompositeMlDsaCon
         CompositeMlDsaConstruction::MlDsa44P256 => 68,
         CompositeMlDsaConstruction::MlDsa65P384 => 69,
         CompositeMlDsaConstruction::MlDsa87P384 => 70,
+        CompositeMlDsaConstruction::MlDsa44Ed25519 => 71,
     }
 }
 
@@ -75,6 +84,7 @@ pub(crate) fn piv_composite_ml_dsa(
         piv::Algorithm::CompositeMlDsa44P256 => Some(CompositeMlDsaConstruction::MlDsa44P256),
         piv::Algorithm::CompositeMlDsa65P384 => Some(CompositeMlDsaConstruction::MlDsa65P384),
         piv::Algorithm::CompositeMlDsa87P384 => Some(CompositeMlDsaConstruction::MlDsa87P384),
+        piv::Algorithm::CompositeMlDsa44Ed25519 => Some(CompositeMlDsaConstruction::MlDsa44Ed25519),
         _ => None,
     }
 }
@@ -86,6 +96,7 @@ pub(crate) fn piv_composite_ml_dsa_algorithm(
         CompositeMlDsaConstruction::MlDsa44P256 => piv::Algorithm::CompositeMlDsa44P256,
         CompositeMlDsaConstruction::MlDsa65P384 => piv::Algorithm::CompositeMlDsa65P384,
         CompositeMlDsaConstruction::MlDsa87P384 => piv::Algorithm::CompositeMlDsa87P384,
+        CompositeMlDsaConstruction::MlDsa44Ed25519 => piv::Algorithm::CompositeMlDsa44Ed25519,
     }
 }
 

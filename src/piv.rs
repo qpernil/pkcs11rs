@@ -74,6 +74,7 @@ pub(crate) enum Algorithm {
     CompositeMlDsa44P256 = 0xeb,
     CompositeMlDsa65P384 = 0xec,
     CompositeMlDsa87P384 = 0xed,
+    CompositeMlDsa44Ed25519 = 0xee,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -135,6 +136,7 @@ impl Algorithm {
             0xeb => Some(Self::CompositeMlDsa44P256),
             0xec => Some(Self::CompositeMlDsa65P384),
             0xed => Some(Self::CompositeMlDsa87P384),
+            0xee => Some(Self::CompositeMlDsa44Ed25519),
 
             _ => None,
         }
@@ -673,6 +675,7 @@ pub(crate) fn parse_metadata_public_key(
         | Algorithm::CompositeMlDsa44P256
         | Algorithm::CompositeMlDsa65P384
         | Algorithm::CompositeMlDsa87P384
+        | Algorithm::CompositeMlDsa44Ed25519
         | Algorithm::HybridMlKem1024P384 => field(&fields, 0x87)
             .filter(|value| !value.is_empty())
             .map(<[u8]>::to_vec)
@@ -1117,6 +1120,7 @@ impl Client {
             Algorithm::EccP384 => 48,
             Algorithm::CompositeMlDsa44P256 => 83,
             Algorithm::CompositeMlDsa65P384 | Algorithm::CompositeMlDsa87P384 => 96,
+            Algorithm::CompositeMlDsa44Ed25519 => 64,
             Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87 => 32,
             Algorithm::MlKem512 | Algorithm::MlKem768 | Algorithm::MlKem1024 => 64,
             Algorithm::HybridMlKem768P256
@@ -1284,6 +1288,7 @@ impl Client {
                 | Algorithm::CompositeMlDsa44P256
                 | Algorithm::CompositeMlDsa65P384
                 | Algorithm::CompositeMlDsa87P384
+                | Algorithm::CompositeMlDsa44Ed25519
         ) {
             return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
         }
@@ -1311,6 +1316,7 @@ impl Client {
                     | Algorithm::CompositeMlDsa44P256
                     | Algorithm::CompositeMlDsa65P384
                     | Algorithm::CompositeMlDsa87P384
+                    | Algorithm::CompositeMlDsa44Ed25519
             ) || parameters.context.len() > 255
             {
                 return Err(CKR_MECHANISM_PARAM_INVALID.into());

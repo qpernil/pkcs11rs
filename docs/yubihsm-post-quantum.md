@@ -76,7 +76,8 @@ encoding. Their construction-specific mechanisms appear only when the device
 reports the corresponding algorithm, so physical YubiHSM firmware retains its
 ordinary mechanism surface.
 
-RFC 10073 composite signatures use inseparable ML-DSA/ECDSA keys through the
+RFC 10073 composite signatures use inseparable ML-DSA keys paired with ECDSA
+or Ed25519 through the
 [Composite ML-DSA extension](post-quantum-hybrid-signatures.md), including its
 standard public/private encodings, context/hedging rules and virtual-device
 algorithm and signing mappings.

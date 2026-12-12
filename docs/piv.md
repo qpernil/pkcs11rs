@@ -196,7 +196,8 @@ while decapsulation remains a PIV `GENERAL AUTHENTICATE` operation. These
 mechanisms are advertised only by connectors that identify the virtual PQC
 extension, never by a physical PIV card based only on its firmware version.
 
-RFC 10073 composite signatures use inseparable ML-DSA/ECDSA keys through the
+RFC 10073 composite signatures use inseparable ML-DSA keys paired with ECDSA
+or Ed25519 through the
 [Composite ML-DSA extension](post-quantum-hybrid-signatures.md), including its
 standard public/private encodings, context/hedging rules and virtual-device
 algorithm and signing mappings.

@@ -668,7 +668,7 @@ mod tests {
         let slot = SoftwareSlot::new(String::from("mechanism-test"), 0);
         assert!(slot.stores_software_token_keys());
         let mechanisms = Slot::mechanisms(&slot);
-        assert_eq!(mechanisms.len(), 116);
+        assert_eq!(mechanisms.len(), 118);
         assert_eq!(
             mechanisms
                 .iter()

@@ -19,7 +19,7 @@ struct Case {
     output_length: usize,
 }
 
-fn cases() -> [Case; 12] {
+fn cases() -> [Case; 13] {
     [
         Case {
             name: "ML-DSA-44",
@@ -116,6 +116,14 @@ fn cases() -> [Case; 12] {
             parameter: None,
             public_length: 2689,
             output_length: 4731,
+        },
+        Case {
+            name: "MLDSA44_ED25519",
+            generation: crate::CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN,
+            operation: crate::CKM_PKCS11RS_MLDSA44_ED25519,
+            parameter: None,
+            public_length: 1344,
+            output_length: 2484,
         },
     ]
 }

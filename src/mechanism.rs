@@ -1,6 +1,7 @@
 use crate::pkcs11::*;
 use crate::{
-    CKM_PKCS11RS_FIDO_ASSERTION, CKM_PKCS11RS_HOTP, CKM_PKCS11RS_MLDSA44_P256,
+    CKM_PKCS11RS_FIDO_ASSERTION, CKM_PKCS11RS_HOTP, CKM_PKCS11RS_MLDSA44_ED25519,
+    CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA44_P256,
     CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA65_P384,
     CKM_PKCS11RS_MLDSA65_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLDSA87_P384,
     CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN, CKM_PKCS11RS_MLKEM768_P256,
@@ -247,6 +248,8 @@ pub(crate) fn mechanism_name(type_: CK_MECHANISM_TYPE) -> Option<&'static std::f
         CKM_PKCS11RS_MLDSA65_P384,
         CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
         CKM_PKCS11RS_MLDSA87_P384,
+        CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN,
+        CKM_PKCS11RS_MLDSA44_ED25519,
         CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
         CKM_PKCS11RS_MLKEM768_P256,
         CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN,
@@ -466,6 +469,7 @@ pub(crate) fn software_public_mechanisms() -> Vec<MechanismDetails> {
         (CKM_PKCS11RS_MLDSA44_P256, 1377),
         (CKM_PKCS11RS_MLDSA65_P384, 2049),
         (CKM_PKCS11RS_MLDSA87_P384, 2689),
+        (CKM_PKCS11RS_MLDSA44_ED25519, 1344),
     ] {
         mechanisms.push(MechanismDetails {
             type_,
@@ -577,6 +581,18 @@ pub(crate) fn software_private_mechanisms() -> Vec<MechanismDetails> {
             type_: CKM_PKCS11RS_MLDSA87_P384,
             min_key_size: 2689,
             max_key_size: 2689,
+            flags: (CKF_SIGN | CKF_VERIFY) as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN,
+            min_key_size: 1344,
+            max_key_size: 1344,
+            flags: CKF_GENERATE_KEY_PAIR as _,
+        },
+        MechanismDetails {
+            type_: CKM_PKCS11RS_MLDSA44_ED25519,
+            min_key_size: 1344,
+            max_key_size: 1344,
             flags: (CKF_SIGN | CKF_VERIFY) as _,
         },
         MechanismDetails {

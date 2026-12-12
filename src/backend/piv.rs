@@ -65,6 +65,7 @@ impl PivPublicKey {
             piv::Algorithm::CompositeMlDsa44P256 => crate::CKK_PKCS11RS_MLDSA44_P256,
             piv::Algorithm::CompositeMlDsa65P384 => crate::CKK_PKCS11RS_MLDSA65_P384,
             piv::Algorithm::CompositeMlDsa87P384 => crate::CKK_PKCS11RS_MLDSA87_P384,
+            piv::Algorithm::CompositeMlDsa44Ed25519 => crate::CKK_PKCS11RS_MLDSA44_ED25519,
             piv::Algorithm::HybridMlKem768P256 => CKK_PKCS11RS_MLKEM768_P256,
             piv::Algorithm::HybridMlKem768X25519 => CKK_PKCS11RS_MLKEM768_X25519,
             piv::Algorithm::HybridMlKem1024P384 => CKK_PKCS11RS_MLKEM1024_P384,
@@ -98,6 +99,9 @@ fn piv_pq_public_key_length(algorithm: piv::Algorithm) -> Option<usize> {
         }
         piv::Algorithm::CompositeMlDsa87P384 => {
             CompositeMlDsaConstruction::MlDsa87P384.public_key_length()
+        }
+        piv::Algorithm::CompositeMlDsa44Ed25519 => {
+            CompositeMlDsaConstruction::MlDsa44Ed25519.public_key_length()
         }
         piv::Algorithm::HybridMlKem768P256 => {
             HybridKemConstruction::MlKem768P256.public_key_length()
@@ -292,6 +296,7 @@ pub(crate) fn piv_algorithm_from_certificate(certificate: &[u8]) -> Option<piv::
         "1.3.6.1.5.5.7.6.40" => Some(piv::Algorithm::CompositeMlDsa44P256),
         "1.3.6.1.5.5.7.6.46" => Some(piv::Algorithm::CompositeMlDsa65P384),
         "1.3.6.1.5.5.7.6.49" => Some(piv::Algorithm::CompositeMlDsa87P384),
+        "1.3.6.1.5.5.7.6.39" => Some(piv::Algorithm::CompositeMlDsa44Ed25519),
         "1.3.6.1.4.1.41482.11.1" => Some(piv::Algorithm::HybridMlKem768P256),
         "1.3.6.1.4.1.41482.11.2" => Some(piv::Algorithm::HybridMlKem768X25519),
         "1.3.6.1.4.1.41482.11.3" => Some(piv::Algorithm::HybridMlKem1024P384),
@@ -440,6 +445,7 @@ pub(crate) fn piv_sign_mechanism_supported(
         | piv::Algorithm::CompositeMlDsa44P256
         | piv::Algorithm::CompositeMlDsa65P384
         | piv::Algorithm::CompositeMlDsa87P384
+        | piv::Algorithm::CompositeMlDsa44Ed25519
         | piv::Algorithm::HybridMlKem1024P384 => false,
     }
 }
@@ -1351,6 +1357,9 @@ impl Slot for PivSlot {
                 piv::Algorithm::CompositeMlDsa87P384 => {
                     crate::CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN
                 }
+                piv::Algorithm::CompositeMlDsa44Ed25519 => {
+                    crate::CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN
+                }
                 piv::Algorithm::HybridMlKem768P256 => CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
                 piv::Algorithm::HybridMlKem768X25519 => CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN,
                 piv::Algorithm::HybridMlKem1024P384 => CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN,
@@ -1529,6 +1538,7 @@ impl Slot for PivSlot {
                 piv::Algorithm::CompositeMlDsa44P256 => crate::CKK_PKCS11RS_MLDSA44_P256,
                 piv::Algorithm::CompositeMlDsa65P384 => crate::CKK_PKCS11RS_MLDSA65_P384,
                 piv::Algorithm::CompositeMlDsa87P384 => crate::CKK_PKCS11RS_MLDSA87_P384,
+                piv::Algorithm::CompositeMlDsa44Ed25519 => crate::CKK_PKCS11RS_MLDSA44_ED25519,
                 piv::Algorithm::HybridMlKem768P256 => CKK_PKCS11RS_MLKEM768_P256,
                 piv::Algorithm::HybridMlKem768X25519 => CKK_PKCS11RS_MLKEM768_X25519,
                 piv::Algorithm::HybridMlKem1024P384 => CKK_PKCS11RS_MLKEM1024_P384,

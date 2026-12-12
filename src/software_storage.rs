@@ -2473,6 +2473,10 @@ mod tests {
                 CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa87P384)
                     .unwrap(),
             ),
+            SoftwarePrivateKeyMaterial::CompositeMlDsa(
+                CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa44Ed25519)
+                    .unwrap(),
+            ),
             SoftwarePrivateKeyMaterial::Signing(rsa),
             signing(SignatureScheme::EcdsaP224Sha224, scalar(28)),
             signing(SignatureScheme::EcdsaP256Sha256, scalar(32)),

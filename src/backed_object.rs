@@ -192,6 +192,7 @@ fn encode_public_key_material(object: &TokenObject) -> Result<Vec<u8>, Error> {
                 CompositeMlDsaConstruction::MlDsa44P256 => 1,
                 CompositeMlDsaConstruction::MlDsa65P384 => 2,
                 CompositeMlDsaConstruction::MlDsa87P384 => 3,
+                CompositeMlDsaConstruction::MlDsa44Ed25519 => 4,
             }],
             public_key.clone(),
             false,
@@ -711,6 +712,7 @@ fn decode_public_key_material(
                 [1] => CompositeMlDsaConstruction::MlDsa44P256,
                 [2] => CompositeMlDsaConstruction::MlDsa65P384,
                 [3] => CompositeMlDsaConstruction::MlDsa87P384,
+                [4] => CompositeMlDsaConstruction::MlDsa44Ed25519,
                 _ => return Err(CKR_DATA_INVALID.into()),
             };
             if key_type != composite_ml_dsa_key_type(construction) {

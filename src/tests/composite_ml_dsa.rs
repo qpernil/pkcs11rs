@@ -3,7 +3,7 @@ use super::*;
 use crate::{composite_ml_dsa_key_type, composite_ml_dsa_mechanism};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
-const MECHANISMS: [(CK_MECHANISM_TYPE, CK_MECHANISM_TYPE); 3] = [
+const MECHANISMS: [(CK_MECHANISM_TYPE, CK_MECHANISM_TYPE); 4] = [
     (
         crate::CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN,
         crate::CKM_PKCS11RS_MLDSA44_P256,
@@ -15,6 +15,10 @@ const MECHANISMS: [(CK_MECHANISM_TYPE, CK_MECHANISM_TYPE); 3] = [
     (
         crate::CKM_PKCS11RS_MLDSA87_P384_KEY_PAIR_GEN,
         crate::CKM_PKCS11RS_MLDSA87_P384,
+    ),
+    (
+        crate::CKM_PKCS11RS_MLDSA44_ED25519_KEY_PAIR_GEN,
+        crate::CKM_PKCS11RS_MLDSA44_ED25519,
     ),
 ];
 
@@ -213,7 +217,9 @@ fn composite_ml_dsa_rfc10073_provider_vectors_and_multipart() {
     )))
     .unwrap();
     let decode = |value: &serde_json::Value| STANDARD.decode(value.as_str().unwrap()).unwrap();
-    for ((_, operation), test) in MECHANISMS.iter().zip(vectors["tests"].as_array().unwrap()) {
+    let tests = vectors["tests"].as_array().unwrap();
+    assert_eq!(MECHANISMS.len(), tests.len());
+    for ((_, operation), test) in MECHANISMS.iter().zip(tests) {
         let public = import(session, *operation, false, decode(&test["pk"]));
         let private = import(session, *operation, true, decode(&test["sk"]));
         assert_eq!(value(session, public), decode(&test["pk"]));
