@@ -19,7 +19,6 @@ enum {
     PKCS11RSInitialSlotCapacity = 10,
     PKCS11RSObjectBatchCapacity = 64,
     PKCS11RSAttributeCapacity = 1024,
-    PKCS11RSMLDSAMessageLength = 32,
     PKCS11RSMLKEMSecretLength = 32,
 };
 static const CK_MECHANISM_TYPE PKCS11RSPreviewSignKeyPairGen =
@@ -207,14 +206,14 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
 
 @interface PKCS11RSPostQuantumSupport : NSObject
 @property(nonatomic, copy) NSArray<NSString *> *lines;
-@property(nonatomic, copy) NSSet<NSNumber *> *supportedProfiles;
+@property(nonatomic, copy) NSDictionary<NSNumber *, NSArray<NSNumber *> *> *operations;
 @property(nonatomic, readonly) BOOL any;
 @end
 
 
 @implementation PKCS11RSPostQuantumSupport
 - (BOOL)any {
-    return self.supportedProfiles.count != 0;
+    return self.operations.count != 0;
 }
 @end
 
@@ -237,6 +236,7 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
 @property(nonatomic, copy) NSString *tokenLabel;
 @property(nonatomic, copy) NSString *serial;
 @property(nonatomic) BOOL yubiHsm;
+@property(nonatomic) BOOL usesSessionKeys;
 @property(nonatomic, strong) PKCS11RSAuthorizedSession *authorization;
 @property(nonatomic) CK_RV authenticationResult;
 @property(nonatomic, copy) NSString *authenticatedCredential;
@@ -485,6 +485,9 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
         @"storage" : @{
             @"tokens" : tokenStoragePath,
         },
+        @"software" : @{ @"slots" : @[
+            @{ @"name" : @(PKCS11RSSmokeSoftwareSlotName()), @"persistent" : @NO },
+        ] },
         @"platform" : @{ @"enabled" : @YES },
         @"yubihsm" : @{
             @"urls" : @[ url ],
@@ -647,70 +650,6 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     PKCS11RSObjectInventory *inventory = [[PKCS11RSObjectInventory alloc] init];
     inventory.lines = lines;
     return inventory;
-}
-
-- (CK_RV)exercisePostQuantumSignatureInSession:(CK_SESSION_HANDLE)session
-                               publicKey:(CK_OBJECT_HANDLE)publicKey
-                              privateKey:(CK_OBJECT_HANDLE)privateKey
-                               mechanism:(CK_MECHANISM_TYPE)mechanismType
-                         signatureLength:(CK_ULONG *)signatureLength
-                        signMilliseconds:(double *)signMilliseconds
-                      verifyMilliseconds:(double *)verifyMilliseconds
-                         failedOperation:(NSString * __autoreleasing *)failedOperation {
-    NSMutableData *message = [NSMutableData dataWithLength:PKCS11RSMLDSAMessageLength];
-    CK_RV result = C_GenerateRandom(session, message.mutableBytes, message.length);
-    if (result != CKR_OK) {
-        *failedOperation = @"C_GenerateRandom";
-        return result;
-    }
-    CK_MECHANISM mechanism = {mechanismType, NULL_PTR, 0};
-    NSTimeInterval signStart = NSProcessInfo.processInfo.systemUptime;
-    result = C_SignInit(session, &mechanism, privateKey);
-    if (result != CKR_OK) {
-        *failedOperation = @"C_SignInit";
-        return result;
-    }
-    *signatureLength = 0;
-    result = C_Sign(session,
-                    message.mutableBytes,
-                    message.length,
-                    NULL_PTR,
-                    signatureLength);
-    if (result != CKR_OK) {
-        *failedOperation = @"C_Sign(size)";
-        return result;
-    }
-    NSMutableData *signature = [NSMutableData dataWithLength:*signatureLength];
-    result = C_Sign(session,
-                    message.mutableBytes,
-                    message.length,
-                    signature.mutableBytes,
-                    signatureLength);
-    *signMilliseconds = (NSProcessInfo.processInfo.systemUptime - signStart) * 1000.0;
-    if (result != CKR_OK) {
-        *failedOperation = @"C_Sign";
-        return result;
-    }
-    if (*signatureLength == 0 || *signatureLength > signature.length) {
-        *failedOperation = @"C_Sign";
-        return CKR_SIGNATURE_LEN_RANGE;
-    }
-    signature.length = *signatureLength;
-
-    NSTimeInterval verifyStart = NSProcessInfo.processInfo.systemUptime;
-    result = C_VerifyInit(session, &mechanism, publicKey);
-    if (result != CKR_OK) {
-        *failedOperation = @"C_VerifyInit";
-        return result;
-    }
-    result = C_Verify(session,
-                      message.mutableBytes,
-                      message.length,
-                      signature.mutableBytes,
-                      signature.length);
-    *verifyMilliseconds = (NSProcessInfo.processInfo.systemUptime - verifyStart) * 1000.0;
-    *failedOperation = @"C_Verify";
-    return result;
 }
 
 - (CK_RV)attributeValueInSession:(CK_SESSION_HANDLE)session
@@ -907,9 +846,10 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
                                    identifier:(NSData *)identifier
                          publicUsageAttribute:(CK_ATTRIBUTE_TYPE)publicUsageAttribute
                         privateUsageAttribute:(CK_ATTRIBUTE_TYPE)privateUsageAttribute
-                                    publicKey:(CK_OBJECT_HANDLE *)publicKey
+                                    tokenObjects:(BOOL)tokenObjects
+                                  publicKey:(CK_OBJECT_HANDLE *)publicKey
                                    privateKey:(CK_OBJECT_HANDLE *)privateKey {
-    CK_BBOOL token = CK_TRUE;
+    CK_BBOOL token = tokenObjects ? CK_TRUE : CK_FALSE;
     CK_BBOOL publicUsage = CK_TRUE;
     CK_BBOOL privateUsage = CK_TRUE;
     CK_ULONG parameterSetValue = parameterSet.unsignedLongValue;
@@ -946,8 +886,8 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
 
 - (NSData *)postQuantumIdentifierForProfile:(PKCS11RSSmokePQCProfile)profile
                                  tokenLabel:(NSString *)tokenLabel {
-    if (PKCS11RSIsPivTokenLabel(tokenLabel)) {
-        // Compact PKCS #11 IDs 5–16 map to retired PIV slots 0x82–0x8D.
+    if (profile.idOffset < 13 && PKCS11RSIsPivTokenLabel(tokenLabel)) {
+        // Compact PKCS #11 IDs 5–17 map to retired PIV slots 0x82–0x8E.
         const CK_BYTE value = 5 + profile.idOffset;
         return [NSData dataWithBytes:&value length:sizeof(value)];
     }
@@ -960,43 +900,31 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
 }
 
 - (NSDictionary<NSString *, id> *)mechanismRequirementForSlot:(CK_SLOT_ID)slot
-                                                           name:(NSString *)name
                                                       mechanism:(CK_MECHANISM_TYPE)mechanism
-                                                     advertised:(BOOL)advertised
                                                   requiredFlags:(CK_FLAGS)requiredFlags {
-    if (!advertised) {
-        return @{ @"supported" : @NO,
-                  @"line" : [NSString stringWithFormat:@"  %@: not advertised", name] };
-    }
     CK_MECHANISM_INFO information = {0};
     CK_RV result = C_GetMechanismInfo(slot, mechanism, &information);
     if (result != CKR_OK) {
         return @{
             @"supported" : @NO,
-            @"line" : [NSString stringWithFormat:
-                @"  %@: advertised, but C_GetMechanismInfo failed: %@",
-                name,
+            @"diagnostic" : [NSString stringWithFormat:
+                @"  %@: C_GetMechanismInfo failed: %@",
+                PKCS11RSMechanism(mechanism),
                 PKCS11RSReturnValue(result)],
         };
     }
     CK_FLAGS missing = requiredFlags & ~information.flags;
-    BOOL hardware = (information.flags & CKF_HW) != 0;
-    NSString *suffix = missing == 0
-        ? @"advertised, required flags present"
-        : [NSString stringWithFormat:@"advertised, missing flags 0x%lX",
-                                           (unsigned long)missing];
+    if (missing != 0) {
+        return @{
+            @"supported" : @NO,
+            @"diagnostic" : [NSString stringWithFormat:@"  %@: missing required flags 0x%lX",
+                PKCS11RSMechanism(mechanism), (unsigned long)missing],
+        };
+    }
     return @{
-        @"supported" : @(missing == 0),
+        @"supported" : @YES,
         @"minimum" : @(information.ulMinKeySize),
         @"maximum" : @(information.ulMaxKeySize),
-        @"line" : [NSString stringWithFormat:
-            @"  %@: flags=0x%lX, HW=%@, key range %lu...%lu, %@",
-            name,
-            (unsigned long)information.flags,
-            hardware ? @"true" : @"false",
-            (unsigned long)information.ulMinKeySize,
-            (unsigned long)information.ulMaxKeySize,
-            suffix],
     };
 }
 
@@ -1006,8 +934,6 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     CK_RV result = C_GetMechanismList(slot, NULL_PTR, &count);
     if (result != CKR_OK) {
         support.lines = @[
-            @"",
-            @"PQC mechanism report:",
             [NSString stringWithFormat:@"  C_GetMechanismList failed: %@",
                                        PKCS11RSReturnValue(result)],
         ];
@@ -1021,8 +947,6 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     }
     if (result != CKR_OK) {
         support.lines = @[
-            @"",
-            @"PQC mechanism report:",
             [NSString stringWithFormat:@"  C_GetMechanismList failed: %@",
                                        PKCS11RSReturnValue(result)],
         ];
@@ -1033,36 +957,50 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     for (CK_ULONG index = 0; index < count; index++) {
         [mechanisms addObject:@(values[index])];
     }
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithArray:@[@"", @"PQC mechanism report:"]];
+    NSMutableOrderedSet<NSString *> *families = [NSMutableOrderedSet orderedSet];
+    NSMutableArray<NSString *> *diagnostics = [NSMutableArray array];
     NSMutableDictionary<NSNumber *, NSDictionary<NSString *, id> *> *reported = [NSMutableDictionary dictionary];
-    NSMutableSet<NSNumber *> *supported = [NSMutableSet set];
+    NSMutableDictionary<NSNumber *, NSArray<NSNumber *> *> *supported = [NSMutableDictionary dictionary];
+    BOOL (^supportsKeySize)(CK_MECHANISM_TYPE, CK_ULONG) = ^BOOL(CK_MECHANISM_TYPE type, CK_ULONG size) {
+        NSDictionary<NSString *, id> *requirement = reported[@(type)];
+        return [requirement[@"supported"] boolValue] && [requirement[@"minimum"] unsignedLongValue] <= size
+            && size <= [requirement[@"maximum"] unsignedLongValue];
+    };
+
     size_t profileCount = 0;
     const PKCS11RSSmokePQCProfile *profiles = PKCS11RSSmokePQCProfiles(&profileCount);
     for (size_t index = 0; index < profileCount; index++) {
         const PKCS11RSSmokePQCProfile profile = profiles[index];
-        const CK_MECHANISM_TYPE types[] = {profile.generation, profile.operation};
-        const CK_FLAGS flags[] = {CKF_GENERATE_KEY_PAIR, profile.operationFlags};
-        BOOL supportsProfile = YES;
-        for (size_t requirementIndex = 0; requirementIndex < 2; requirementIndex++) {
-            CK_MECHANISM_TYPE type = types[requirementIndex];
-            NSDictionary<NSString *, id> *requirement = reported[@(type)];
-            if (requirement == nil) {
-                requirement = [self mechanismRequirementForSlot:slot name:PKCS11RSMechanism(type)
-                    mechanism:type advertised:[mechanisms containsObject:@(type)]
-                    requiredFlags:flags[requirementIndex]];
-                reported[@(type)] = requirement;
-                [lines addObject:requirement[@"line"]];
+        size_t count = 0;
+        const CK_MECHANISM_TYPE *operations = PKCS11RSSmokePQCOperations(&profile, &count);
+        for (size_t requirementIndex = 0; requirementIndex <= count; requirementIndex++) {
+            BOOL generation = requirementIndex == 0;
+            CK_MECHANISM_TYPE type = generation ? profile.generation : operations[requirementIndex - 1];
+            if (![mechanisms containsObject:@(type)] || reported[@(type)] != nil) continue;
+            [families addObject:@(PKCS11RSSmokePQCFamily(profile))];
+            NSDictionary<NSString *, id> *requirement = [self mechanismRequirementForSlot:slot
+                mechanism:type
+                requiredFlags:generation ? CKF_GENERATE_KEY_PAIR : profile.operationFlags];
+            reported[@(type)] = requirement;
+            NSString *diagnostic = requirement[@"diagnostic"];
+            if (diagnostic != nil) [diagnostics addObject:diagnostic];
+        }
+        if (!supportsKeySize(profile.generation, profile.publicKeyBytes)) continue;
+        NSMutableArray<NSNumber *> *usable = [NSMutableArray array];
+        for (size_t operationIndex = 0; operationIndex < count; operationIndex++) {
+            if (supportsKeySize(operations[operationIndex], profile.publicKeyBytes)) {
+                [usable addObject:@(operations[operationIndex])];
             }
-            supportsProfile = supportsProfile && [requirement[@"supported"] boolValue]
-                && [requirement[@"minimum"] unsignedLongValue] <= profile.publicKeyBytes
-                && profile.publicKeyBytes <= [requirement[@"maximum"] unsignedLongValue];
         }
-        if (supportsProfile) {
-            [supported addObject:@(profile.idOffset)];
-        }
+        if (usable.count != 0) supported[@(profile.idOffset)] = usable;
     }
-    support.lines = lines;
-    support.supportedProfiles = supported;
+    NSString *summary = families.count == 0 ? @"none advertised"
+        : [families.array componentsJoinedByString:@", "];
+    if (families.count != 0 && supported.count == 0) {
+        [diagnostics addObject:@"  No advertised PQC mechanism pair matches a test profile."];
+    }
+    support.lines = [@[[NSString stringWithFormat:@"  PQC: %@", summary]] arrayByAddingObjectsFromArray:diagnostics];
+    support.operations = supported;
     return support;
 }
 
@@ -1074,7 +1012,7 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
                                                        label:(NSString *)label
                                         publicUsageAttribute:(CK_ATTRIBUTE_TYPE)publicUsageAttribute
                                        privateUsageAttribute:(CK_ATTRIBUTE_TYPE)privateUsageAttribute
-                                             allowGeneration:(BOOL)allowGeneration {
+                                                tokenObjects:(BOOL)tokenObjects {
     PKCS11RSPostQuantumPair *pair = [[PKCS11RSPostQuantumPair alloc] init];
     pair.publicKey = CK_INVALID_HANDLE;
     pair.privateKey = CK_INVALID_HANDLE;
@@ -1116,11 +1054,6 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
         pair.status = @"keypair already present";
         return pair;
     }
-    if (!allowGeneration) {
-        pair.result = CKR_OBJECT_HANDLE_INVALID;
-        pair.status = @"keypair missing after SO provisioning; USER phase will not generate";
-        return pair;
-    }
     BOOL occupied = NO;
     pair.result = [self identifierOccupiedInSession:session identifier:identifier occupied:&occupied];
     if (pair.result != CKR_OK || occupied) {
@@ -1143,7 +1076,7 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     privateKey = CK_INVALID_HANDLE;
     pair.result = [self generatePostQuantumKeyPairInSession:session
         mechanism:mechanism parameterSet:parameterSet label:label identifier:identifier
-        publicUsageAttribute:publicUsageAttribute privateUsageAttribute:privateUsageAttribute
+        publicUsageAttribute:publicUsageAttribute privateUsageAttribute:privateUsageAttribute tokenObjects:tokenObjects
         publicKey:&publicKey privateKey:&privateKey];
     pair.publicKey = publicKey;
     pair.privateKey = privateKey;
@@ -1157,58 +1090,56 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     return pair;
 }
 
-- (NSArray<NSString *> *)exercisePostQuantumMechanismsInSession:(CK_SESSION_HANDLE)session
+- (void)exercisePostQuantumMechanismsInSession:(CK_SESSION_HANDLE)session
                                                       tokenLabel:(NSString *)tokenLabel
                                                          support:(PKCS11RSPostQuantumSupport *)support
-                                               performOperations:(BOOL)performOperations
-                                                 allowGeneration:(BOOL)allowGeneration
-                                                reportPairStatus:(BOOL)reportPairStatus {
-    NSMutableArray<NSString *> *lines =
-        [[NSMutableArray alloc] initWithObjects:@"", @"PQC functional smoke test:", nil];
+                                                      signatures:(NSMutableArray<NSString *> *)signatures
+                                                            kems:(NSMutableArray<NSString *> *)kems
+                                                    tokenObjects:(BOOL)tokenObjects {
     size_t profileCount = 0;
     const PKCS11RSSmokePQCProfile *profiles = PKCS11RSSmokePQCProfiles(&profileCount);
+    NSMutableSet<NSNumber *> *exercisedPrehash = [NSMutableSet set];
     for (size_t index = 0; index < profileCount; index++) {
         const PKCS11RSSmokePQCProfile profile = profiles[index];
+        NSArray<NSNumber *> *supported = support.operations[@(profile.idOffset)];
+        if (supported == nil) continue;
+        // Exercise each extra prehash mechanism once per slot, and the base operation for each set.
+        NSMutableArray<NSNumber *> *operations = [supported mutableCopy];
+        [operations removeObjectsInArray:exercisedPrehash.allObjects];
+        if (operations.count == 0) continue;
         NSString *name = [NSString stringWithUTF8String:profile.name];
-        if (![support.supportedProfiles containsObject:@(profile.idOffset)]) {
-            [lines addObject:[NSString stringWithFormat:
-                @"  %@ skipped: slot does not advertise the required flags and key size", name]];
-            continue;
-        }
         BOOL signing = (profile.operationFlags & CKF_SIGN) != 0;
+        NSMutableArray<NSString *> *lines = signing ? signatures : kems;
         NSData *identifier = [self postQuantumIdentifierForProfile:profile tokenLabel:tokenLabel];
         NSString *label = [NSString stringWithFormat:@"iPhone smoke %@", name];
         PKCS11RSPostQuantumPair *pair = [self resolvePostQuantumPairInSession:session
             keyType:profile.keyType identifier:identifier mechanism:profile.generation
             parameterSet:profile.parameterSet == 0 ? nil : @(profile.parameterSet)
             label:label publicUsageAttribute:signing ? CKA_VERIFY : CKA_ENCAPSULATE
-            privateUsageAttribute:signing ? CKA_SIGN : CKA_DECAPSULATE
-            allowGeneration:allowGeneration];
+            privateUsageAttribute:signing ? CKA_SIGN : CKA_DECAPSULATE tokenObjects:tokenObjects];
         if (pair.result != CKR_OK) {
             [lines addObject:[NSString stringWithFormat:@"  advertised %@ failed: %@: %@",
                               name, pair.status, PKCS11RSReturnValue(pair.result)]];
             continue;
         }
-        if (reportPairStatus) {
-            [lines addObject:[NSString stringWithFormat:@"  %@ %@", name, pair.status]];
-        }
-        if (!performOperations) {
-            continue;
-        }
+        [lines addObject:[NSString stringWithFormat:@"  %@ %@", name, pair.status]];
         NSString *operation = nil;
         if (signing) {
-            CK_ULONG signatureLength = 0;
-            double signMilliseconds = 0;
-            double verifyMilliseconds = 0;
-            CK_RV result = [self exercisePostQuantumSignatureInSession:session
-                publicKey:pair.publicKey privateKey:pair.privateKey mechanism:profile.operation
-                signatureLength:&signatureLength signMilliseconds:&signMilliseconds
-                verifyMilliseconds:&verifyMilliseconds failedOperation:&operation];
-            [lines addObject:result == CKR_OK
-                ? [NSString stringWithFormat:@"  %@ sign %.3f ms, verify %.3f ms (%lu-byte signature)",
-                    name, signMilliseconds, verifyMilliseconds, (unsigned long)signatureLength]
-                : [NSString stringWithFormat:@"  advertised %@ failed at %@: %@",
-                    name, operation, PKCS11RSReturnValue(result)]];
+            for (NSNumber *operationType in operations) {
+                CK_MECHANISM_TYPE type = operationType.unsignedLongValue;
+                NSString *mode = name;
+                if (type != profile.operation) {
+                    [exercisedPrehash addObject:operationType];
+                    mode = [NSString stringWithFormat:@"%@ (%@)", name, PKCS11RSMechanism(type)];
+                }
+                PKCS11RSSmokeSignatureResult smoke = PKCS11RSSmokeSignAndVerify(
+                    session, pair.publicKey, pair.privateKey, type);
+                [lines addObject:smoke.result == CKR_OK
+                    ? [NSString stringWithFormat:@"  %@ sign %.3f ms, verify %.3f ms (%lu-byte signature)",
+                        mode, smoke.signMilliseconds, smoke.verifyMilliseconds, (unsigned long)smoke.signatureLength]
+                    : [NSString stringWithFormat:@"  %@ failed at %s: %@",
+                        mode, smoke.operation, PKCS11RSReturnValue(smoke.result)]];
+            }
         } else {
             CK_ULONG ciphertextLength = 0;
             double encapsulateMilliseconds = 0;
@@ -1227,12 +1158,13 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
                     name, operation, PKCS11RSReturnValue(result)]];
         }
     }
-    return lines;
 }
 
 - (NSArray<NSString *> *)unauthenticatedPostQuantumSmokeForSlot:(CK_SLOT_ID)slot
                                                       tokenLabel:(NSString *)tokenLabel
-                                                         support:(PKCS11RSPostQuantumSupport *)support {
+                                                         support:(PKCS11RSPostQuantumSupport *)support
+                                                      signatures:(NSMutableArray<NSString *> *)signatures
+                                                            kems:(NSMutableArray<NSString *> *)kems {
     if (!support.any) {
         return @[];
     }
@@ -1245,20 +1177,17 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
     if (result != CKR_OK) {
         return @[
             @"",
-            @"PQC functional smoke test:",
-            [NSString stringWithFormat:@"  C_OpenSession(RW) failed: %@",
+            [NSString stringWithFormat:@"PQC smoke tests could not open a read/write session: %@",
                                        PKCS11RSReturnValue(result)],
         ];
     }
-    NSMutableArray<NSString *> *lines = [[self exercisePostQuantumMechanismsInSession:session
-        tokenLabel:tokenLabel support:support performOperations:YES allowGeneration:YES
-        reportPairStatus:YES] mutableCopy];
+    [self exercisePostQuantumMechanismsInSession:session tokenLabel:tokenLabel
+        support:support signatures:signatures kems:kems tokenObjects:YES];
     CK_RV close = C_CloseSession(session);
     if (close != CKR_OK) {
-        [lines addObject:[NSString stringWithFormat:@"  C_CloseSession failed: %@",
-                                                   PKCS11RSReturnValue(close)]];
+        return @[[NSString stringWithFormat:@"  C_CloseSession failed: %@", PKCS11RSReturnValue(close)]];
     }
-    return lines;
+    return @[];
 }
 
 - (CK_RV)createPreviewSignRegistrationInSession:(CK_SESSION_HANDLE)session
@@ -1622,13 +1551,16 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
 - (PKCS11RSAuthorizedSession *)loginSourceSlot:(CK_SLOT_ID)slot
                                      emptyPIN:(BOOL)explicitEmptyPIN
                                   factoryPIN:(BOOL)factoryUserPIN
+                              usesSessionKeys:(BOOL)usesSessionKeys
                                        result:(CK_RV *)result {
     CK_SESSION_HANDLE session = CK_INVALID_HANDLE;
     *result = C_OpenSession(slot, CKF_SERIAL_SESSION, NULL_PTR, NULL_PTR, &session);
     if (*result != CKR_OK) {
         return nil;
     }
-    if (factoryUserPIN) {
+    if (usesSessionKeys) {
+        *result = PKCS11RSSmokeLoginSoftwareSession(session);
+    } else if (factoryUserPIN) {
         // Dedicated test devices only. One USER attempt; no SO login or retry.
         NSMutableData *pin = [[@"123456" dataUsingEncoding:NSUTF8StringEncoding] mutableCopy];
         *result = C_Login(session, CKU_USER, pin.mutableBytes, (CK_ULONG)pin.length);
@@ -2085,11 +2017,28 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
         inventory.tokenLabel = tokenLabel;
         inventory.serial = serial;
         inventory.yubiHsm = PKCS11RSIsYubiHsmTokenLabel(tokenLabel);
+        inventory.usesSessionKeys = PKCS11RSSmokeIsConfiguredSoftwareSlot(&slotInformation);
         [slotInventories addObject:inventory];
     }
 
     NSMutableArray<PKCS11RSAuthorizedSession *> *authorizedSessions =
         [[NSMutableArray alloc] init];
+
+    void (^appendPostQuantum)(NSArray<NSString *> *, NSArray<NSString *> *) =
+        ^(NSArray<NSString *> *signatures, NSArray<NSString *> *kems) {
+            if (signatures.count != 0) {
+                [report appendString:@"\n  DSA (signatures)\n"];
+                for (NSString *line in signatures) {
+                    [report appendFormat:@"  %@\n", line];
+                }
+            }
+            if (kems.count != 0) {
+                [report appendString:@"\n  KEM (key encapsulation)\n"];
+                for (NSString *line in kems) {
+                    [report appendFormat:@"  %@\n", line];
+                }
+            }
+        };
 
     // Report slots in the same dependency order in which they are used. A
     // successful source session remains open for later YubiHSM logins.
@@ -2123,12 +2072,13 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
         BOOL isOath = [inventory.tokenLabel hasPrefix:@"OATH #"];
         BOOL usesFactoryUserPIN = PKCS11RSIsPivTokenLabel(inventory.tokenLabel) ||
             [inventory.tokenLabel hasPrefix:@"OpenPGP #"];
-        if (PKCS11RSIsHostTokenLabel(inventory.tokenLabel) ||
+        if (inventory.usesSessionKeys || PKCS11RSIsHostTokenLabel(inventory.tokenLabel) ||
             [inventory.tokenLabel hasPrefix:@"Issuer SD #"] || isOath || usesFactoryUserPIN) {
             CK_RV sourceResult = CKR_OK;
             PKCS11RSAuthorizedSession *authorization =
                 [self loginSourceSlot:inventory.slot emptyPIN:isOath
-                          factoryPIN:usesFactoryUserPIN result:&sourceResult];
+                          factoryPIN:usesFactoryUserPIN usesSessionKeys:inventory.usesSessionKeys
+                               result:&sourceResult];
             [report appendFormat:@"\n%@\n", PKCS11RSLoginResult(CKU_USER, sourceResult)];
             if (isOath && sourceResult == CKR_PIN_INCORRECT) {
                 [report appendString:@"  OATH requires its application access password; the empty test password was rejected.\n"];
@@ -2139,32 +2089,35 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
             if (authorization != nil) {
                 [authorizedSessions addObject:authorization];
                 authenticatedSession = authorization.session;
-                for (NSString *line in PKCS11RSAuthenticationDiagnostics(authorization.session)) {
-                    [report appendFormat:@"%@\n", line];
-                }
-            }
-        }
-        if (support.any) {
-            NSArray<NSString *> *pqcLines = nil;
-            if (authenticatedSession != CK_INVALID_HANDLE) {
-                pqcLines = [self exercisePostQuantumMechanismsInSession:authenticatedSession
-                    tokenLabel:inventory.tokenLabel support:support
-                    performOperations:YES allowGeneration:YES reportPairStatus:YES];
-            } else {
-                pqcLines = [self unauthenticatedPostQuantumSmokeForSlot:inventory.slot
-                    tokenLabel:inventory.tokenLabel support:support];
-            }
-            for (NSString *line in pqcLines) {
-                [report appendFormat:@"%@\n", line];
             }
         }
         if (authenticatedSession != CK_INVALID_HANDLE) {
+            for (NSString *line in PKCS11RSAuthenticationDiagnostics(authenticatedSession)) {
+                [report appendFormat:@"%@\n", line];
+            }
             PKCS11RSObjectInventory *authenticated =
                 [self objectInventoryForSession:authenticatedSession
                                           title:@"Objects (authenticated session)"];
             for (NSString *line in authenticated.lines) {
                 [report appendFormat:@"%@\n", line];
             }
+        }
+        if (support.any) {
+            NSMutableArray<NSString *> *signatures = [NSMutableArray array];
+            NSMutableArray<NSString *> *kems = [NSMutableArray array];
+            if (authenticatedSession != CK_INVALID_HANDLE) {
+                [self exercisePostQuantumMechanismsInSession:authenticatedSession
+                    tokenLabel:inventory.tokenLabel support:support signatures:signatures kems:kems
+                    tokenObjects:!inventory.usesSessionKeys];
+            } else if (inventory.usesSessionKeys) {
+                [report appendString:@"  PQC functional test skipped because authentication failed\n"];
+            } else {
+                for (NSString *line in [self unauthenticatedPostQuantumSmokeForSlot:inventory.slot
+                    tokenLabel:inventory.tokenLabel support:support signatures:signatures kems:kems]) {
+                    [report appendFormat:@"%@\n", line];
+                }
+            }
+            appendPostQuantum(signatures, kems);
         }
     }
 
@@ -2208,20 +2161,16 @@ static NSString *PKCS11RSHsmAuthAlgorithmName(CK_KEY_TYPE keyType) {
             for (NSString *line in PKCS11RSAuthenticationDiagnostics(inventory.authorization.session)) {
                 [report appendFormat:@"%@\n", line];
             }
-            if (support.any) {
-                for (NSString *line in [self exercisePostQuantumMechanismsInSession:
-                        inventory.authorization.session
-                        tokenLabel:inventory.tokenLabel
-                        support:support
-                        performOperations:YES
-                        allowGeneration:YES
-                        reportPairStatus:YES]) {
-                    [report appendFormat:@"%@\n", line];
-                }
-            }
             for (NSString *line in [self objectInventoryForSession:inventory.authorization.session
                     title:@"Objects (authenticated session)"].lines) {
                 [report appendFormat:@"%@\n", line];
+            }
+            if (support.any) {
+                NSMutableArray<NSString *> *signatures = [NSMutableArray array];
+                NSMutableArray<NSString *> *kems = [NSMutableArray array];
+                [self exercisePostQuantumMechanismsInSession:inventory.authorization.session
+                    tokenLabel:inventory.tokenLabel support:support signatures:signatures kems:kems tokenObjects:YES];
+                appendPostQuantum(signatures, kems);
             }
         } else if (support.any) {
             [report appendString:@"  PQC functional test skipped because authentication failed\n"];

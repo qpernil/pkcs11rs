@@ -12,8 +12,8 @@ private let platformCredentialLabel = "iPhone qpernil"
 private let platformAuthenticationKeyID = CK_ULONG(0x1004)
 private let platformDomains = CK_ULONG(0xffff)
 private let platformCapabilities = [UInt8](repeating: 0xff, count: 8)
-private let postQuantumMessageLength = 32
 private let postQuantumSecretLength = 32
+private let smokeSoftwareSlotName = String(cString: PKCS11RSSmokeSoftwareSlotName())
 private let previewSignRegistrationLabel = "iPhone smoke previewSign registration"
 private let previewSignDerivedKeyLabel = "iPhone smoke previewSign ARKG-P256"
 private let previewSignRegistrationID = Array("iphone-smoke-preview-sign-registration".utf8)
@@ -51,6 +51,7 @@ private struct SlotInventory {
     let tokenLabel: String
     let serial: String
     let isYubiHsm: Bool
+    let usesSessionKeys: Bool
 }
 
 private struct AuthorizedSession {
@@ -95,6 +96,7 @@ private func connectorConfiguration() -> ConnectorConfiguration {
         "storage": [
             "tokens": tokenStoragePath,
         ],
+        "software": ["slots": [["name": smokeSoftwareSlotName, "persistent": false]]],
         "platform": ["enabled": true],
         "yubihsm": [
             "urls": [url],
@@ -515,9 +517,10 @@ private func generatePostQuantumKeyPair(
     label: String,
     identifier: [UInt8],
     publicUsageAttribute: CK_ATTRIBUTE_TYPE,
-    privateUsageAttribute: CK_ATTRIBUTE_TYPE
+    privateUsageAttribute: CK_ATTRIBUTE_TYPE,
+    tokenObjects: Bool
 ) -> (result: CK_RV, publicKey: CK_OBJECT_HANDLE, privateKey: CK_OBJECT_HANDLE) {
-    var token = CK_BBOOL(CK_TRUE)
+    var token = CK_BBOOL(tokenObjects ? CK_TRUE : CK_FALSE)
     var publicUsage = CK_BBOOL(CK_TRUE)
     var privateUsage = CK_BBOOL(CK_TRUE)
     let hasParameterSet = parameterSet != nil
@@ -603,95 +606,6 @@ private func generatePostQuantumKeyPair(
         }
     }
     return (result, publicKey, privateKey)
-}
-
-private func exercisePostQuantumSignature(
-    session: CK_SESSION_HANDLE,
-    publicKey: CK_OBJECT_HANDLE,
-    privateKey: CK_OBJECT_HANDLE,
-    mechanismType: CK_MECHANISM_TYPE
-) -> (
-    result: CK_RV,
-    operation: String,
-    signatureLength: Int,
-    signMilliseconds: Double,
-    verifyMilliseconds: Double
-) {
-    var message = [UInt8](repeating: 0, count: postQuantumMessageLength)
-    var result = message.withUnsafeMutableBufferPointer { buffer in
-        C_GenerateRandom(session, buffer.baseAddress, CK_ULONG(buffer.count))
-    }
-    guard result == CKR_OK else {
-        return (result, "C_GenerateRandom", 0, 0, 0)
-    }
-    var mechanism = CK_MECHANISM(
-        mechanism: mechanismType,
-        pParameter: nil,
-        ulParameterLen: 0
-    )
-    let signStart = ProcessInfo.processInfo.systemUptime
-    result = C_SignInit(session, &mechanism, privateKey)
-    guard result == CKR_OK else {
-        return (result, "C_SignInit", 0, 0, 0)
-    }
-    var signatureLength = CK_ULONG()
-    result = message.withUnsafeMutableBufferPointer { buffer in
-        C_Sign(
-            session,
-            buffer.baseAddress,
-            CK_ULONG(buffer.count),
-            nil,
-            &signatureLength
-        )
-    }
-    guard result == CKR_OK else {
-        return (result, "C_Sign(size)", 0, 0, 0)
-    }
-    var signature = [UInt8](repeating: 0, count: Int(signatureLength))
-    result = message.withUnsafeMutableBufferPointer { messageBuffer in
-        signature.withUnsafeMutableBufferPointer { signatureBuffer in
-            C_Sign(
-                session,
-                messageBuffer.baseAddress,
-                CK_ULONG(messageBuffer.count),
-                signatureBuffer.baseAddress,
-                &signatureLength
-            )
-        }
-    }
-    let signMilliseconds = (ProcessInfo.processInfo.systemUptime - signStart) * 1_000
-    guard result == CKR_OK else {
-        return (result, "C_Sign", 0, signMilliseconds, 0)
-    }
-
-    guard signatureLength > 0, signatureLength <= signature.count else {
-        return (CK_RV(CKR_SIGNATURE_LEN_RANGE), "C_Sign", 0, signMilliseconds, 0)
-    }
-    signature.removeSubrange(Int(signatureLength)..<signature.count)
-    let verifyStart = ProcessInfo.processInfo.systemUptime
-    result = C_VerifyInit(session, &mechanism, publicKey)
-    guard result == CKR_OK else {
-        return (result, "C_VerifyInit", signature.count, signMilliseconds, 0)
-    }
-    result = message.withUnsafeMutableBufferPointer { messageBuffer in
-        signature.withUnsafeMutableBufferPointer { signatureBuffer in
-            C_Verify(
-                session,
-                messageBuffer.baseAddress,
-                CK_ULONG(messageBuffer.count),
-                signatureBuffer.baseAddress,
-                CK_ULONG(signatureBuffer.count)
-            )
-        }
-    }
-    let verifyMilliseconds = (ProcessInfo.processInfo.systemUptime - verifyStart) * 1_000
-    return (
-        result,
-        "C_Verify",
-        signature.count,
-        signMilliseconds,
-        verifyMilliseconds
-    )
 }
 
 private func attributeValue(
@@ -1345,9 +1259,9 @@ private let postQuantumProfiles: [PKCS11RSSmokePQCProfile] = {
 
 private struct PostQuantumSupport {
     let lines: [String]
-    let supportedProfiles: Set<CK_BYTE>
+    let operations: [CK_BYTE: [CK_MECHANISM_TYPE]]
 
-    var any: Bool { !supportedProfiles.isEmpty }
+    var any: Bool { !operations.isEmpty }
 }
 
 private struct PostQuantumPair {
@@ -1383,79 +1297,87 @@ private func mechanismList(
 
 private func mechanismRequirement(
     slot: CK_SLOT_ID,
-    name: String,
     type: CK_MECHANISM_TYPE,
-    advertised: Bool,
     requiredFlags: CK_FLAGS
-) -> (information: CK_MECHANISM_INFO?, line: String) {
-    guard advertised else {
-        return (nil, "  \(name): not advertised")
-    }
+) -> (information: CK_MECHANISM_INFO?, diagnostic: String?) {
     var information = CK_MECHANISM_INFO()
     let result = C_GetMechanismInfo(slot, type, &information)
     guard result == CKR_OK else {
         return (
             nil,
-            "  \(name): advertised, but C_GetMechanismInfo failed: \(returnValueDescription(result))"
+            "  \(mechanismName(type)): C_GetMechanismInfo failed: \(returnValueDescription(result))"
         )
     }
     let missing = requiredFlags & ~information.flags
-    let hardware = information.flags & CK_FLAGS(CKF_HW) != 0
-    let flags = String(format: "0x%llX", UInt64(information.flags))
-    let suffix = missing == 0
-        ? "advertised, required flags present"
-        : String(format: "advertised, missing flags 0x%llX", UInt64(missing))
-    return (
-        missing == 0 ? information : nil,
-        "  \(name): flags=\(flags), HW=\(hardware), key range \(information.ulMinKeySize)...\(information.ulMaxKeySize), \(suffix)"
-    )
+    guard missing == 0 else {
+        let flags = String(format: "0x%llX", UInt64(missing))
+        return (nil, "  \(mechanismName(type)): missing required flags \(flags)")
+    }
+    return (information, nil)
 }
 
 private func postQuantumSupport(slot: CK_SLOT_ID) -> PostQuantumSupport {
-    var lines = ["", "PQC mechanism report:"]
     let listed = mechanismList(slot: slot)
     guard listed.result == CKR_OK else {
-        lines.append("  C_GetMechanismList failed: \(returnValueDescription(listed.result))")
-        return PostQuantumSupport(lines: lines, supportedProfiles: [])
+        return PostQuantumSupport(
+            lines: ["  C_GetMechanismList failed: \(returnValueDescription(listed.result))"],
+            operations: [:]
+        )
     }
 
     let advertised = Set(listed.mechanisms)
     var reported = Set<CK_MECHANISM_TYPE>()
     var usable = [CK_MECHANISM_TYPE: CK_MECHANISM_INFO]()
+    var families = [String]()
+    var diagnostics = [String]()
+    var supported = [CK_BYTE: [CK_MECHANISM_TYPE]]()
     for profile in postQuantumProfiles {
-        let requirements = [
-            (profile.generation, CK_FLAGS(CKF_GENERATE_KEY_PAIR)),
-            (profile.operation, profile.operationFlags),
-        ]
-        for (mechanism, flags) in requirements where reported.insert(mechanism).inserted {
+        var count = 0
+        let operations = withUnsafePointer(to: profile) {
+            let values = PKCS11RSSmokePQCOperations($0, &count)
+            return Array(UnsafeBufferPointer(start: values, count: count))
+        }
+        let requirements = [(profile.generation, CK_FLAGS(CKF_GENERATE_KEY_PAIR))]
+            + operations.map { ($0, profile.operationFlags) }
+        for (mechanism, flags) in requirements
+        where advertised.contains(mechanism) && reported.insert(mechanism).inserted {
+            let family = String(cString: PKCS11RSSmokePQCFamily(profile))
+            if !families.contains(family) {
+                families.append(family)
+            }
             let requirement = mechanismRequirement(
-                slot: slot,
-                name: mechanismName(mechanism),
-                type: mechanism,
-                advertised: advertised.contains(mechanism),
-                requiredFlags: flags
+                slot: slot, type: mechanism, requiredFlags: flags
             )
-            lines.append(requirement.line)
+            if let diagnostic = requirement.diagnostic {
+                diagnostics.append(diagnostic)
+            }
             usable[mechanism] = requirement.information
         }
-    }
 
-    let supportedProfiles = postQuantumProfiles.filter { profile in
-        [profile.generation, profile.operation].allSatisfy { mechanism in
+        func supportsKeySize(_ mechanism: CK_MECHANISM_TYPE) -> Bool {
             guard let information = usable[mechanism] else { return false }
             return information.ulMinKeySize <= profile.publicKeyBytes
                 && profile.publicKeyBytes <= information.ulMaxKeySize
         }
+        guard supportsKeySize(profile.generation) else { continue }
+        let supportedOperations = operations.filter(supportsKeySize)
+        if !supportedOperations.isEmpty {
+            supported[profile.idOffset] = supportedOperations
+        }
     }
-    return PostQuantumSupport(lines: lines, supportedProfiles: Set(supportedProfiles.map(\.idOffset)))
+    let summary = families.isEmpty ? "none advertised" : families.joined(separator: ", ")
+    if !families.isEmpty && supported.isEmpty {
+        diagnostics.append("  No advertised PQC mechanism pair matches a test profile.")
+    }
+    return PostQuantumSupport(lines: ["  PQC: \(summary)"] + diagnostics, operations: supported)
 }
 
 private func postQuantumIdentifier(
     profile: PKCS11RSSmokePQCProfile,
     tokenLabel: String
 ) -> [UInt8] {
-    if isPivTokenLabel(tokenLabel) {
-        // Compact PKCS #11 IDs 5–16 map to retired PIV slots 0x82–0x8D.
+    if profile.idOffset < 13 && isPivTokenLabel(tokenLabel) {
+        // Compact PKCS #11 IDs 5–17 map to retired PIV slots 0x82–0x8E.
         return [5 + profile.idOffset]
     }
     if isYubiHsmTokenLabel(tokenLabel) {
@@ -1473,7 +1395,7 @@ private func resolvePostQuantumPair(
     label: String,
     publicUsageAttribute: CK_ATTRIBUTE_TYPE,
     privateUsageAttribute: CK_ATTRIBUTE_TYPE,
-    allowGeneration: Bool
+    tokenObjects: Bool
 ) -> PostQuantumPair {
     let foundPublic = findKey(
         session: session,
@@ -1528,14 +1450,6 @@ private func resolvePostQuantumPair(
             status: "keypair already present"
         )
     }
-    guard allowGeneration else {
-        return PostQuantumPair(
-            result: CK_RV(CKR_OBJECT_HANDLE_INVALID),
-            publicKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
-            privateKey: CK_OBJECT_HANDLE(CK_INVALID_HANDLE),
-            status: "keypair missing after SO provisioning; USER phase will not generate"
-        )
-    }
     let occupied = findObject(session: session, identifier: identifier)
     guard occupied.result == CKR_OK, occupied.object == nil else {
         return PostQuantumPair(
@@ -1566,7 +1480,8 @@ private func resolvePostQuantumPair(
         label: label,
         identifier: identifier,
         publicUsageAttribute: publicUsageAttribute,
-        privateUsageAttribute: privateUsageAttribute
+        privateUsageAttribute: privateUsageAttribute,
+        tokenObjects: tokenObjects
     )
     let milliseconds = (ProcessInfo.processInfo.systemUptime - started) * 1_000
     return PostQuantumPair(
@@ -1579,22 +1494,35 @@ private func resolvePostQuantumPair(
     )
 }
 
+private struct PostQuantumSmokeReport {
+    var signatures: [String] = []
+    var kems: [String] = []
+    var slotLines: [String] = []
+}
+
 private func exercisePostQuantumMechanisms(
     session: CK_SESSION_HANDLE,
     tokenLabel: String,
     support: PostQuantumSupport,
-    performOperations: Bool = true,
-    allowGeneration: Bool = true,
-    reportPairStatus: Bool = true
-) -> [String] {
-    var lines = ["", "PQC functional smoke test:"]
+    tokenObjects: Bool = true
+) -> PostQuantumSmokeReport {
+    var report = PostQuantumSmokeReport()
+    var exercisedPrehash = Set<CK_MECHANISM_TYPE>()
     for profile in postQuantumProfiles {
+        guard let supported = support.operations[profile.idOffset] else { continue }
+        // Exercise each extra prehash mechanism once per slot, and the base operation for each set.
+        let operations = supported.filter { $0 == profile.operation || !exercisedPrehash.contains($0) }
+        guard !operations.isEmpty else { continue }
         let name = String(cString: profile.name)
-        guard support.supportedProfiles.contains(profile.idOffset) else {
-            lines.append("  \(name) skipped: slot does not advertise the required flags and key size")
-            continue
-        }
         let signing = profile.operationFlags & CK_FLAGS(CKF_SIGN) != 0
+        var lines: [String] = []
+        defer {
+            if signing {
+                report.signatures.append(contentsOf: lines)
+            } else {
+                report.kems.append(contentsOf: lines)
+            }
+        }
         let pair = resolvePostQuantumPair(
             session: session,
             keyType: profile.keyType,
@@ -1604,31 +1532,31 @@ private func exercisePostQuantumMechanisms(
             label: "iPhone smoke \(name)",
             publicUsageAttribute: CK_ATTRIBUTE_TYPE(signing ? CKA_VERIFY : CKA_ENCAPSULATE),
             privateUsageAttribute: CK_ATTRIBUTE_TYPE(signing ? CKA_SIGN : CKA_DECAPSULATE),
-            allowGeneration: allowGeneration
+            tokenObjects: tokenObjects
         )
         guard pair.result == CKR_OK else {
             lines.append("  advertised \(name) failed: \(pair.status): \(returnValueDescription(pair.result))")
             continue
         }
-        if reportPairStatus {
-            lines.append("  \(name) \(pair.status)")
-        }
-        guard performOperations else { continue }
+        lines.append("  \(name) \(pair.status)")
         if signing {
-            let exercised = exercisePostQuantumSignature(
-                session: session,
-                publicKey: pair.publicKey,
-                privateKey: pair.privateKey,
-                mechanismType: profile.operation
-            )
-            if exercised.result == CKR_OK {
-                lines.append(String(
-                    format: "  %@ sign %.3f ms, verify %.3f ms (%d-byte signature)",
-                    name, exercised.signMilliseconds, exercised.verifyMilliseconds,
-                    exercised.signatureLength
-                ))
-            } else {
-                lines.append("  advertised \(name) failed at \(exercised.operation): \(returnValueDescription(exercised.result))")
+            for operation in operations {
+                if operation != profile.operation {
+                    exercisedPrehash.insert(operation)
+                }
+                let mode = operation == profile.operation ? name : "\(name) (\(mechanismName(operation)))"
+                let exercised = PKCS11RSSmokeSignAndVerify(
+                    session, pair.publicKey, pair.privateKey, operation
+                )
+                if exercised.result == CKR_OK {
+                    lines.append(String(
+                        format: "  %@ sign %.3f ms, verify %.3f ms (%d-byte signature)",
+                        mode, exercised.signMilliseconds, exercised.verifyMilliseconds,
+                        UInt64(exercised.signatureLength)
+                    ))
+                } else {
+                    lines.append("  \(mode) failed at \(String(cString: exercised.operation)): \(returnValueDescription(exercised.result))")
+                }
             }
         } else {
             let exercised = exerciseKem(
@@ -1649,7 +1577,7 @@ private func exercisePostQuantumMechanisms(
             }
         }
     }
-    return lines
+    return report
 }
 
 private func currentSessionState(
@@ -1664,8 +1592,8 @@ private func unauthenticatedPostQuantumSmoke(
     slot: CK_SLOT_ID,
     tokenLabel: String,
     support: PostQuantumSupport
-) -> [String] {
-    guard support.any else { return [] }
+) -> PostQuantumSmokeReport {
+    guard support.any else { return PostQuantumSmokeReport() }
     var session = CK_SESSION_HANDLE()
     let open = C_OpenSession(
         slot,
@@ -1675,22 +1603,21 @@ private func unauthenticatedPostQuantumSmoke(
         &session
     )
     guard open == CKR_OK else {
-        return [
+        return PostQuantumSmokeReport(slotLines: [
             "",
-            "PQC functional smoke test:",
-            "  C_OpenSession(RW) failed: \(returnValueDescription(open))",
-        ]
+            "PQC smoke tests could not open a read/write session: \(returnValueDescription(open))",
+        ])
     }
-    var lines = exercisePostQuantumMechanisms(
+    var report = exercisePostQuantumMechanisms(
         session: session,
         tokenLabel: tokenLabel,
         support: support
     )
     let close = C_CloseSession(session)
     if close != CKR_OK {
-        lines.append("  C_CloseSession failed: \(returnValueDescription(close))")
+        report.slotLines.append("  C_CloseSession failed: \(returnValueDescription(close))")
     }
-    return lines
+    return report
 }
 
 private func publicObjectInventory(
@@ -1765,7 +1692,8 @@ private func yubiHsmLogin(
 private func loginSourceSlot(
     _ slot: CK_SLOT_ID,
     explicitEmptyPIN: Bool = false,
-    factoryUserPIN: Bool = false
+    factoryUserPIN: Bool = false,
+    usesSessionKeys: Bool = false
 ) -> SourceLogin {
     var session = CK_SESSION_HANDLE()
     let openResult = C_OpenSession(
@@ -1780,7 +1708,9 @@ private func loginSourceSlot(
     }
 
     let loginResult: CK_RV
-    if factoryUserPIN {
+    if usesSessionKeys {
+        loginResult = PKCS11RSSmokeLoginSoftwareSession(session)
+    } else if factoryUserPIN {
         // Dedicated test devices only. One USER attempt; no SO login or retry.
         var pin = Array("123456".utf8)
         defer {
@@ -2034,7 +1964,8 @@ private final class ModuleInspector {
                 description: description,
                 tokenLabel: tokenLabel,
                 serial: serial,
-                isYubiHsm: isYubiHsmTokenLabel(tokenLabel)
+                isYubiHsm: isYubiHsmTokenLabel(tokenLabel),
+                usesSessionKeys: PKCS11RSSmokeIsConfiguredSoftwareSlot(&slotInfo) == CK_TRUE
             ))
         }
 
@@ -2047,6 +1978,15 @@ private final class ModuleInspector {
         }
         func appendPublicObjects(_ inventory: SlotInventory) {
             lines.append(contentsOf: publicObjectInventory(slot: inventory.slot).lines)
+        }
+        func appendPostQuantum(_ report: PostQuantumSmokeReport) {
+            lines.append(contentsOf: report.slotLines)
+            if !report.signatures.isEmpty {
+                lines += ["", "  DSA (signatures)"] + report.signatures.map { "  \($0)" }
+            }
+            if !report.kems.isEmpty {
+                lines += ["", "  KEM (key encapsulation)"] + report.kems.map { "  \($0)" }
+            }
         }
 
         let yubiHsmInventories = slotInventories.filter(\.isYubiHsm)
@@ -2077,9 +2017,11 @@ private final class ModuleInspector {
             let isOath = inventory.tokenLabel.hasPrefix("OATH #")
             let usesFactoryUserPIN = isPivTokenLabel(inventory.tokenLabel)
                 || inventory.tokenLabel.hasPrefix("OpenPGP #")
-            if isHostTokenLabel(inventory.tokenLabel) || inventory.tokenLabel.hasPrefix("Issuer SD #") || isOath || usesFactoryUserPIN {
+            if inventory.usesSessionKeys || isHostTokenLabel(inventory.tokenLabel)
+                || inventory.tokenLabel.hasPrefix("Issuer SD #") || isOath || usesFactoryUserPIN {
                 let source = loginSourceSlot(
-                    inventory.slot, explicitEmptyPIN: isOath, factoryUserPIN: usesFactoryUserPIN
+                    inventory.slot, explicitEmptyPIN: isOath, factoryUserPIN: usesFactoryUserPIN,
+                    usesSessionKeys: inventory.usesSessionKeys
                 )
                 lines.append("")
                 lines.append(loginResultLine(CK_USER_TYPE(CKU_USER), result: source.result))
@@ -2092,29 +2034,32 @@ private final class ModuleInspector {
                 if let authorization = source.authorization {
                     authorizedSessions.append(authorization)
                     authenticatedSession = authorization.session
-                    lines.append(contentsOf: authenticationDiagnostics(authorization.session))
                 }
+            }
+            if let authenticatedSession {
+                lines.append(contentsOf: authenticationDiagnostics(authenticatedSession))
+                lines.append(contentsOf: objectInventory(
+                    session: authenticatedSession,
+                    title: "Objects (authenticated session)"
+                ).lines)
             }
             if support.any {
                 if let authenticatedSession {
-                    lines.append(contentsOf: exercisePostQuantumMechanisms(
+                    appendPostQuantum(exercisePostQuantumMechanisms(
                         session: authenticatedSession,
                         tokenLabel: inventory.tokenLabel,
-                        support: support
+                        support: support,
+                        tokenObjects: !inventory.usesSessionKeys
                     ))
+                } else if inventory.usesSessionKeys {
+                    lines.append("  PQC functional test skipped because authentication failed")
                 } else {
-                    lines.append(contentsOf: unauthenticatedPostQuantumSmoke(
+                    appendPostQuantum(unauthenticatedPostQuantumSmoke(
                         slot: inventory.slot,
                         tokenLabel: inventory.tokenLabel,
                         support: support
                     ))
                 }
-            }
-            if let authenticatedSession {
-                lines.append(contentsOf: objectInventory(
-                    session: authenticatedSession,
-                    title: "Objects (authenticated session)"
-                ).lines)
             }
         }
 
@@ -2132,17 +2077,17 @@ private final class ModuleInspector {
                     result: login.result
                 ))
                 lines.append(contentsOf: authenticationDiagnostics(session))
+                lines.append(contentsOf: objectInventory(
+                    session: session,
+                    title: "Objects (authenticated session)"
+                ).lines)
                 if support.any {
-                    lines.append(contentsOf: exercisePostQuantumMechanisms(
+                    appendPostQuantum(exercisePostQuantumMechanisms(
                         session: session,
                         tokenLabel: inventory.tokenLabel,
                         support: support
                     ))
                 }
-                lines.append(contentsOf: objectInventory(
-                    session: session,
-                    title: "Objects (authenticated session)"
-                ).lines)
             } else {
                 lines.append("")
                 lines.append(loginUserResultLine(username: "pkcs11:", result: login.result))

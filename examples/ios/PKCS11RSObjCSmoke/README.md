@@ -11,22 +11,19 @@ differences are the client language and its representation of C structures and
 buffers, plus the app-scoped bundle and platform-credential identities that let
 both signed apps remain installed and provisioned at the same time.
 
-Both apps configure CryptoTokenKit NFC discovery, the local or overridden
-YubiHSM connector, prototype YubiHSM public discovery, the Secure Enclave host
-slot, host token storage, and `ccid.secure_channel = "scp11b"`. Neither app
-configures an embedded virtual YubiKey or software slot. Physical FIDO2 devices are selected for PreviewSign by their
-advertised generation, derivation, and signing mechanisms.
+Both apps configure an in-memory software slot, CryptoTokenKit NFC discovery,
+the remote YubiHSM connector, prototype YubiHSM public discovery, the Secure
+Enclave host slot, host token storage, and `ccid.secure_channel = "scp11b"`.
+Physical FIDO2 devices are selected for
+PreviewSign by their advertised generation, derivation, and signing mechanisms.
 
-The inventory opens a public session for every present slot and reports its
-objects. It then retains a no-secret `C_Login(CKU_USER, NULL_PTR, 0)` session
-for the Secure Enclave source slot, runs post-quantum generation and operations,
-and reports authenticated objects. YubiHSM targets are processed with native
-hardware session-key providers first, followed by the remaining targets. Each
-target reports public objects and mechanisms before `C_LoginUser(CKU_USER,
-"pkcs11:", "password")`, then runs post-quantum generation and operations and
-reports the authenticated objects. Successful sessions remain open so an
-earlier authorized YubiHSM can supply a credential to a later one. Retained
-sessions close in reverse dependency order.
+The inventory lists public objects and summarizes advertised PQC families for
+every present slot. It reports login and authenticated objects for slots the app can
+log into. The Secure Enclave uses no-secret USER login, and YubiHSM targets use
+`C_LoginUser(CKU_USER, "pkcs11:", "password")`. YubiHSM targets with native
+hardware session-key providers are processed first. Successful sessions remain
+open so an earlier authorized YubiHSM can supply a credential to a later one.
+Retained sessions close in reverse dependency order.
 
 These are dedicated test-device apps. Each Refresh attempts PIV and OpenPGP
 USER login once with factory PIN `123456`, then lists authenticated objects on
@@ -71,16 +68,19 @@ After logins, the inventory queries `PKCS11RS_GetSecureChannel` and
 when no channel or credential is available. These queries do not
 log into additional applets and do not depend on PQC support.
 
-The [shared PQC profile table](../SmokePQCProfiles.h) drives both apps.
-It covers all three standalone ML-DSA and ML-KEM parameter sets, all three
-[RFC 10073 composite signatures](../../../docs/post-quantum-hybrid-signatures.md),
-and all three [hybrid KEMs](../../../docs/post-quantum-hybrid-key-exchange.md).
-The report shows generation and operation flags, including CKF_HW, and key
-size ranges. The functional test signs and verifies a random message or
-encapsulates, decapsulates, and compares the two 32-byte shared secrets.
-It reports timings and actual signature or ciphertext lengths.
+**Refresh** exercises the [shared PQC profiles](../SmokePQCProfiles.h) that
+match each slot's advertised mechanisms, flags, and key size ranges. Each slot
+shows its results under **DSA (signatures)** and **KEM (key encapsulation)**
+after the authenticated object list when available.
+The in-memory software slot generates fresh session keypairs on each Refresh
+and releases them when the test session closes.
 
-The apps share persistent PIV IDs 5–16 and YubiHSM IDs 0x7e20–0x7e2b,
+Signature profiles sign and verify a test message or its digest. Each advertised
+prehash mechanism is exercised once per slot. KEM profiles encapsulate,
+decapsulate, and compare the shared secrets. The report shows timings and the
+actual signature or ciphertext lengths.
+
+On supported devices, the apps share persistent PIV IDs 5–17 and YubiHSM IDs starting at 0x7e20,
 including the original three smoke IDs. An authorized session reuses a
 matching keypair or generates one at an empty ID. An occupied ID with a
 mismatched or incomplete keypair is preserved. Use lab tokens with the

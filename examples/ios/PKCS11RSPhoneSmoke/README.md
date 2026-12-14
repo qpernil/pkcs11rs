@@ -118,14 +118,10 @@ authentication order, hardware FIDO2 previewSign, and post-quantum
 functional coverage. Its separate bundle uses an independent platform
 credential and YubiHSM Authentication Key so both apps can remain provisioned.
 
-The inventory report follows authentication dependency order. It shows ordinary
-source slots first, including the Secure Enclave login, post-quantum operations,
-and authenticated objects, followed by YubiHSM slots with native session-key
-support and then the remaining YubiHSM targets. Each YubiHSM section reports
-public objects and the mechanism report before login, then post-quantum
-generation and operations, and finally the authenticated object list. Every
-login performed during Refresh has a terse line containing the PKCS #11 entry
-point, user type, selector when applicable, and named return value.
+The inventory lists source slots first, followed by YubiHSM slots with native
+session-key support and then the remaining YubiHSM targets. Each slot lists
+public objects and summarizes its advertised PQC families. The login result
+and authenticated objects follow when the app can log in.
 
 Refresh explicitly calls `C_Login(session, CKU_USER, NULL, 0)` for each
 Issuer SD slot to exercise the configured channel without a PIN. It reports the
@@ -192,10 +188,10 @@ Auth. The PIV entry is therefore a CryptoTokenKit bootstrap requirement, not a
 requirement that the operation or card use PIV. A short PIV AID suitable for an
 APDU partial SELECT does not satisfy this requirement.
 
-Both smoke apps configure storage for host token records, CryptoTokenKit NFC
-discovery, the Secure Enclave host slot, and the YubiHSM connector. They
-configure no embedded virtual YubiKey or software slot. PreviewSign runs on an attached
-FIDO2 authenticator that advertises the required generation, derivation, and
+Both smoke apps configure storage for host token records, an in-memory software
+slot, CryptoTokenKit NFC discovery, the Secure Enclave host slot, and a remote
+YubiHSM connector. PreviewSign runs on an attached FIDO2 authenticator that
+advertises the required generation, derivation, and
 signing mechanisms. An authenticator without that support is reported as
 skipped before any PIN is submitted.
 
@@ -229,28 +225,24 @@ sample app binary. Touch the authenticator whenever it flashes. The apps do
 not set or change its PIN and do not depend on the module's unimplemented iOS
 protected authentication path.
 
-Both smoke apps use the same [PQC profile table](../SmokePQCProfiles.h). On
-each token-present slot, they report the generation and operation mechanisms
-for all twelve profiles, including flags, CKF_HW, and the reported public key
-size range. A profile runs when both mechanisms advertise its required flags
-and include its key size.
+**Refresh** exercises PQC on each slot that advertises compatible mechanisms.
+Each slot shows its results under **DSA (signatures)** and
+**KEM (key encapsulation)** after the authenticated object list when available.
 
-- Standalone ML-DSA-44, ML-DSA-65, and ML-DSA-87 sign and verify a fresh
-  32-byte message.
-- RFC 10073 Composite ML-DSA-44/P-256, ML-DSA-65/P-384, and ML-DSA-87/P-384
-  sign and verify through one PKCS #11 mechanism per profile. Verification
-  uses the actual returned signature length, including variable-length DER
-  ECDSA. See [Composite ML-DSA signatures](../../../docs/post-quantum-hybrid-signatures.md).
-- ML-KEM-512, ML-KEM-768, and ML-KEM-1024, plus the three
-  [hybrid KEMs](../../../docs/post-quantum-hybrid-key-exchange.md)
-  MLKEM768-P256, MLKEM768-X25519, and MLKEM1024-P384, encapsulate and
-  decapsulate, then compare the two 32-byte shared secrets. The comparison
-  uses nonsensitive, extractable generic secret session objects, which the
-  apps destroy or release on session close.
+The in-memory software slot generates fresh session keypairs on each Refresh
+and releases them when the test session closes.
 
-The twelve profiles use PIV IDs 5–16 (retired references 0x82–0x8D), YubiHSM
-IDs 0x7e20–0x7e2b, or descriptive byte-string IDs on other providers. The
-existing ML-DSA-87, ML-KEM-1024, and MLKEM768-X25519 IDs remain stable. An
+The apps match the [shared PQC profiles](../SmokePQCProfiles.h) against the
+slot's advertised generation and operation mechanisms, flags, and key size
+ranges. Signature profiles sign and verify a test message or its digest.
+Each advertised prehash mechanism is exercised once per slot. KEM profiles
+encapsulate, decapsulate, and compare the two shared secrets. PKCS #11 calls
+for a remote slot run through that slot's provider.
+
+On supported device slots, the ML-DSA, Composite ML-DSA, and KEM profiles
+use PIV IDs 5–17 (retired references 0x82–0x8E) and YubiHSM IDs starting at 0x7e20.
+Other slots use descriptive byte-string IDs. The existing ML-DSA-87,
+ML-KEM-1024, and MLKEM768-X25519 IDs remain stable. An
 authorized session can generate a persistent pair at an empty ID or reuse a
 matching pair. The app preserves any occupied ID that cannot be reused.
 
@@ -267,8 +259,7 @@ implementation is incomplete is shown as an advertised-mechanism failure. This
 distinction is an intentional part of the smoke test.
 
 Each generation measurement surrounds the complete `C_GenerateKeyPair` call.
-Random-message generation occurs before the signing timer. Signing timing
-includes `C_SignInit`, the standard signature-length query, and the
+Signing timing includes `C_SignInit`, the standard signature-length query, and the
 output-producing `C_Sign`; verification includes `C_VerifyInit` and `C_Verify`.
 ML-KEM encapsulation includes the standard ciphertext-length query and the
 output-producing `C_EncapsulateKey`; decapsulation timing surrounds

@@ -55,9 +55,10 @@ no automatic publication or storage migration.
 `C_Login(CKU_USER)` is required before private objects can be created, found,
 or used. Login state is token-wide, as required by PKCS #11.
 
-Without `PKCS11RS_TOKEN_STORAGE`, login is an ephemeral access gate: any
-well-formed PIN in the reported length range succeeds, no verifier is saved,
-and persistent token-object requests remain write-protected.
+Without a backing store, login accepts any well-formed PIN in the reported
+length range. The token saves no PIN verifier and rejects persistent
+token-object requests. A JSON slot with `persistent: false` uses this behavior
+even when the module has a token storage directory.
 
 With storage, `C_InitToken` creates the public realm, records the supplied
 32-byte label, and sets the SO PIN. With no sessions open, the caller then

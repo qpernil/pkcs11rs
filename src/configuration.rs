@@ -87,6 +87,7 @@ struct JsonSoftwareConfiguration {
 #[serde(deny_unknown_fields)]
 struct JsonSoftwareSlotConfiguration {
     name: String,
+    persistent: Option<bool>,
     discovery_pin: Option<String>,
 }
 
@@ -274,6 +275,7 @@ pub(crate) struct ModuleConfiguration {
     pub(crate) slot_serials: Option<HashSet<String>>,
     pub(crate) token_storage: Option<OsString>,
     pub(crate) software_slots: Vec<String>,
+    pub(crate) in_memory_software_slots: HashSet<String>,
     #[cfg_attr(not(feature = "embedded-virtual-yubikey"), allow(dead_code))]
     pub(crate) embedded_yubikeys: Vec<EmbeddedVirtualYubiKeyConfiguration>,
     pub(crate) platform_enabled: bool,
@@ -475,8 +477,14 @@ impl ModuleConfiguration {
             .unwrap_or(false);
 
         let software_slots = resolve_software_slots(explicit.software.slots, &mut environment)?;
+        let in_memory_software_slots = software_slots
+            .iter()
+            .filter(|slot| !slot.persistent)
+            .map(|slot| slot.name.clone())
+            .collect();
         let software_discovery_pins = software_slots
             .iter()
+            .filter(|slot| slot.persistent)
             .filter_map(|slot| {
                 slot.discovery_pin
                     .as_ref()
@@ -604,6 +612,7 @@ impl ModuleConfiguration {
             slot_serials,
             token_storage,
             software_slots,
+            in_memory_software_slots,
             embedded_yubikeys,
             platform_enabled,
             software_discovery_pins,
@@ -688,6 +697,7 @@ fn resolve_embedded_yubikeys(
 
 struct ResolvedSoftwareSlot {
     name: String,
+    persistent: bool,
     discovery_pin: Option<String>,
 }
 
@@ -704,6 +714,7 @@ fn resolve_software_slots(
             .into_iter()
             .map(|name| JsonSoftwareSlotConfiguration {
                 name,
+                persistent: None,
                 discovery_pin: None,
             })
             .collect(),
@@ -724,6 +735,7 @@ fn resolve_software_slots(
         }
         resolved.push(ResolvedSoftwareSlot {
             name: slot.name,
+            persistent: slot.persistent.unwrap_or(true),
             discovery_pin,
         });
     }

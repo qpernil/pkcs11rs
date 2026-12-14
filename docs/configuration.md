@@ -373,8 +373,10 @@ native application prompt provider.
 
 `software.slots` is intentionally structured rather than reproducing the
 environment variable's dynamic names. Each entry carries its own optional
-`discovery_pin`. Discovery credentials are supplied only through this structured
-field; an omitted pin leaves pre-login public discovery disabled.
+`discovery_pin`. Set `persistent: false` on a slot to keep it in memory even
+when `storage.tokens` is configured. The default is `true`, which uses the
+module's token store when available. The discovery PIN applies only to a slot
+with a backing store. Omitting it leaves pre-login public discovery disabled.
 
 An explicitly configured `discovery_pin` is retained in zeroizing storage for
 the software-token store's lifetime, independently of user login/logout. It is

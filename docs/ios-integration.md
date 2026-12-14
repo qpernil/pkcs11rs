@@ -315,11 +315,13 @@ Two checked-in UIKit applications use the same XCFramework and direct C ABI:
 - [Swift iPhone smoke test](../examples/ios/PKCS11RSPhoneSmoke/README.md) and
   [Objective-C smoke test](../examples/ios/PKCS11RSObjCSmoke/README.md) exercise
   the same direct C ABI, initialization profile, slot order, authentication
-  sequence, and functional coverage. Both configure host token storage without
-  embedded virtual YubiKeys or software slots; inventory USB CCID, NFC, platform, and
-  remote YubiHSM slots; report ML-DSA, ML-KEM, and MLKEM768-X25519 mechanism
-  flags including `CKF_HW`; and exercise hardware FIDO2 previewSign when its
-  mechanisms are advertised. The physical smoke-test YubiKey uses explicit
+  sequence, and functional coverage. Both configure host token storage and an
+  in-memory software slot. Refresh discovers the software slot, the Secure
+  Enclave host slot, the configured remote YubiHSM, and available USB CCID or
+  NFC YubiKeys. The apps summarize advertised PQC families per slot. Each slot
+  groups its DSA and KEM results after the authenticated object list when available.
+  Both apps exercise hardware FIDO2 previewSign when its mechanisms are
+  advertised. The physical smoke-test YubiKey uses explicit
   prototype PIN `123456` for USER and fresh context-specific logins. Mutable
   PIN buffers are erased after each call; the module does not cache PINs.
   Failures after successful advertisement remain visible so the

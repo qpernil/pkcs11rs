@@ -213,6 +213,7 @@ pub(crate) struct ModuleContext {
     pub(crate) logging: Option<tracing::Dispatch>,
     pub(crate) hardware_discovery: bool,
     pub(crate) software_slots: Vec<String>,
+    in_memory_software_slots: HashSet<String>,
     pub(crate) platform_enabled: bool,
     pub(crate) software_discovery_pins: HashMap<String, Zeroizing<Vec<u8>>>,
     ccid_readers: Mutex<HashMap<CcidInventoryKey, CcidReaderInventoryEntry>>,
@@ -1079,6 +1080,7 @@ impl ModuleContext {
             logging: module_logging,
             hardware_discovery,
             software_slots,
+            in_memory_software_slots: configuration.in_memory_software_slots,
             platform_enabled: configuration.platform_enabled,
             software_discovery_pins,
             ccid_readers: Mutex::new(HashMap::new()),
@@ -2981,6 +2983,7 @@ impl ModuleContext {
                 let private_root = self
                     .token_storage
                     .as_ref()
+                    .filter(|_| !self.in_memory_software_slots.contains(name))
                     .map(|config| config.software_token_root(name));
                 let mut slot = Box::new(SoftwareSlot::new_with_storage(
                     name.clone(),
@@ -4153,6 +4156,45 @@ mod discovery_tests {
         assert!(!context.serial_discovery_is_enabled());
     }
 
+    #[test]
+    fn in_memory_software_slot_is_ready_alongside_persistent_slot() {
+        let directory = TestDirectory::new();
+        let config = serde_json::json!({
+            "version": 1,
+            "hardware": {"discovery": false},
+            "platform": {"enabled": false},
+            "nfc": {"discovery": false},
+            "storage": {"tokens": directory.0},
+            "software": {"slots": [
+                {"name": "persistent"},
+                {"name": "in-memory", "persistent": false}
+            ]},
+            "yubihsm": {"urls": []}
+        });
+        let explicit = crate::configuration::JsonConfiguration::from_bytes(
+            &serde_json::to_vec(&config).unwrap(),
+        )
+        .unwrap();
+        let configuration = ModuleConfiguration::resolve(explicit).unwrap();
+        let context = ModuleContext::new_configured(configuration, false).unwrap();
+        context.init().unwrap();
+
+        let slots = context.slot_contexts.read().unwrap();
+        let initialized = (CKF_TOKEN_INITIALIZED | CKF_USER_PIN_INITIALIZED) as CK_FLAGS;
+        for (name, flags) in [("persistent", 0), ("in-memory", initialized)] {
+            let info = slots
+                .values()
+                .find_map(|slot| {
+                    let slot = slot.lock().unwrap();
+                    let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+                    slot.slot.get_token_info(&mut info).unwrap();
+                    info.label.starts_with(name.as_bytes()).then_some(info)
+                })
+                .unwrap();
+            assert_eq!(info.flags & initialized, flags);
+        }
+    }
+
     #[cfg(all(feature = "embedded-virtual-yubikey", not(feature = "abi-tests")))]
     #[test]
     fn embedded_virtual_yubikey_is_additive_to_software_slots() {
@@ -4754,6 +4796,7 @@ mod discovery_tests {
             logging: None,
             hardware_discovery: false,
             software_slots: Vec::new(),
+            in_memory_software_slots: HashSet::new(),
             platform_enabled: false,
             software_discovery_pins: HashMap::new(),
             ccid_readers: Mutex::new(HashMap::new()),
