@@ -4,6 +4,7 @@ use crate::key_metadata::{
 };
 use crate::piv;
 use crate::pkcs11::*;
+use crate::slh_dsa_mechanisms::parameter_set_id;
 use crate::{
     CKA_PKCS11RS_FIDO_RP_ID, CKA_PKCS11RS_PIV_OBJECT_TAG, CKA_PKCS11RS_PREVIEW_SIGN_DERIVED_KEY,
     CKA_PKCS11RS_PREVIEW_SIGN_REGISTRATION, CKA_PKCS11RS_URI, CKA_YUBICO_HSMAUTH_RETRIES,
@@ -20,19 +21,19 @@ use crate::{
     send_yubihsm_secure_command, yubihsm_capabilities_to_attributes, yubihsm_capability,
     yubihsm_ec_parameters,
 };
+use crate::{SlhDsaParameterSet, SlhDsaPrivateKey};
 use rsa::{PublicKey as RsaPublicKey, traits::PublicKeyParts};
+#[cfg(test)]
+use software_key_core::software_signing::SignatureScheme;
 use software_key_core::{
     hybrid_kem::HybridKemConstruction,
     post_quantum::{
-        MlDsaParameterSet, MlKemParameterSet,
+        MlDsaParameterSet, MlKemParameterSet, MlKemPrivateKey,
         ml_dsa_public_key_info as shared_ml_dsa_public_key_info,
         ml_kem_public_key_info as shared_ml_kem_public_key_info,
     },
-    software_private_key::SoftwarePrivateKey,
     software_signing::{KeyKind, SoftwarePublicKey as SharedPublicKey, SoftwareSigningKey},
 };
-#[cfg(test)]
-use software_key_core::{post_quantum::MlKemPrivateKey, software_signing::SignatureScheme};
 use std::{
     cell::{Ref, RefCell},
     rc::Rc,
@@ -183,6 +184,10 @@ pub(crate) enum PublicKeyMaterial {
         parameter_set: CK_ML_DSA_PARAMETER_SET_TYPE,
         public_key: Vec<u8>,
     },
+    SlhDsa {
+        parameter_set: SlhDsaParameterSet,
+        public_key: Vec<u8>,
+    },
     MlKem {
         parameter_set: CK_ML_KEM_PARAMETER_SET_TYPE,
         public_key: Vec<u8>,
@@ -197,7 +202,23 @@ pub(crate) enum PublicKeyMaterial {
     },
 }
 
-pub(crate) type SoftwarePrivateKeyMaterial = SoftwarePrivateKey;
+#[derive(Clone)]
+pub(crate) enum SoftwarePrivateKeyMaterial {
+    Signing(SoftwareSigningKey),
+    Montgomery(crate::SoftwareMontgomeryKey),
+    MlKem(MlKemPrivateKey),
+    HybridKem(crate::HybridKemPrivateKey),
+    CompositeMlDsa(crate::CompositeMlDsaPrivateKey),
+    SlhDsa(SlhDsaPrivateKey),
+}
+
+impl std::fmt::Debug for SoftwarePrivateKeyMaterial {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SoftwarePrivateKeyMaterial")
+            .field("key_type", &self.key_type())
+            .finish_non_exhaustive()
+    }
+}
 
 pub(crate) trait SoftwarePrivateKeyMaterialExt {
     fn weierstrass_curve(&self) -> Option<crate::EcCurve>;
@@ -209,7 +230,7 @@ pub(crate) trait SoftwarePrivateKeyMaterialExt {
     fn hybrid_kem_seed(&self) -> Option<Vec<u8>>;
 }
 
-impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
+impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKeyMaterial {
     fn weierstrass_curve(&self) -> Option<crate::EcCurve> {
         let Self::Signing(key) = self else {
             return None;
@@ -230,6 +251,7 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
             },
             Self::Montgomery(_) => CKK_EC_MONTGOMERY as CK_KEY_TYPE,
             Self::MlKem(_) => CKK_ML_KEM as CK_KEY_TYPE,
+            Self::SlhDsa(_) => CKK_SLH_DSA as CK_KEY_TYPE,
             Self::HybridKem(key) => hybrid_kem_key_type(key.construction()),
             Self::CompositeMlDsa(key) => composite_ml_dsa_key_type(key.construction()),
         }
@@ -271,6 +293,10 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
                 parameters: crate::montgomery_curve_parameters(key.curve()).to_vec(),
                 public_key: key.public_key(),
             }),
+            Self::SlhDsa(key) => Ok(PublicKeyMaterial::SlhDsa {
+                parameter_set: key.parameter_set(),
+                public_key: key.public_key().to_vec(),
+            }),
             Self::MlKem(key) => Ok(PublicKeyMaterial::MlKem {
                 parameter_set: local_ml_kem_parameter_set(key.parameter_set()),
                 public_key: key.public_key(),
@@ -291,6 +317,7 @@ impl SoftwarePrivateKeyMaterialExt for SoftwarePrivateKey {
             Self::Signing(key) => key.private_value().map(|value| value.to_vec()),
             Self::Montgomery(key) => Some(key.serialized().to_vec()),
             Self::MlKem(key) => Some(key.expanded_private_key().to_vec()),
+            Self::SlhDsa(key) => Some(key.serialized().to_vec()),
             Self::CompositeMlDsa(key) => key.serialized().ok().map(|value| value.to_vec()),
             Self::HybridKem(key) => Some(key.seed().to_vec()),
         }
@@ -713,6 +740,7 @@ pub(crate) struct FindOperation {
 #[derive(Debug, Clone)]
 pub(crate) struct SignatureOperation {
     pub(crate) multipart: bool,
+    pub(crate) verification_signature: Option<Vec<u8>>,
     pub(crate) prehash_state: Option<crate::api::SignatureHashContext>,
     pub(crate) key: KeyMaterial,
     pub(crate) public_key: Option<PublicKeyMaterial>,
@@ -972,7 +1000,7 @@ fn is_ec_private_attribute(attribute_type: CK_ATTRIBUTE_TYPE) -> bool {
     )
 }
 
-fn is_ml_dsa_public_attribute(attribute_type: CK_ATTRIBUTE_TYPE) -> bool {
+fn is_parameter_set_or_value_attribute(attribute_type: CK_ATTRIBUTE_TYPE) -> bool {
     matches!(
         attribute_type,
         x if x == CKA_PARAMETER_SET as CK_ATTRIBUTE_TYPE
@@ -1419,8 +1447,8 @@ impl TokenObject {
                         {
                             is_ec_public_attribute(attribute_type)
                         }
-                        x if x == CKK_ML_DSA as CK_KEY_TYPE => {
-                            is_ml_dsa_public_attribute(attribute_type)
+                        x if x == CKK_ML_DSA as CK_KEY_TYPE || x == CKK_SLH_DSA as CK_KEY_TYPE => {
+                            is_parameter_set_or_value_attribute(attribute_type)
                         }
                         x if x == CKK_ML_KEM as CK_KEY_TYPE => {
                             is_ml_kem_public_attribute(attribute_type)
@@ -1449,6 +1477,9 @@ impl TokenObject {
                         }
                         x if x == CKK_ML_DSA as CK_KEY_TYPE => {
                             is_ml_dsa_private_attribute(attribute_type)
+                        }
+                        x if x == CKK_SLH_DSA as CK_KEY_TYPE => {
+                            is_parameter_set_or_value_attribute(attribute_type)
                         }
                         x if x == CKK_ML_KEM as CK_KEY_TYPE => {
                             is_ml_kem_private_attribute(attribute_type)
@@ -1613,6 +1644,14 @@ impl TokenObject {
                     parameter_set,
                     public_key,
                 } => ml_dsa_public_key_info(*parameter_set, public_key),
+                PublicKeyMaterial::SlhDsa {
+                    parameter_set,
+                    public_key,
+                } => software_key_core::post_quantum::slh_dsa_public_key_info(
+                    *parameter_set,
+                    public_key,
+                )
+                .ok(),
                 PublicKeyMaterial::MlKem {
                     parameter_set,
                     public_key,
@@ -1823,6 +1862,7 @@ impl TokenObject {
                 KeyMaterial::FidoCredential { response_cbor, .. } => Some(response_cbor),
                 KeyMaterial::Public(
                     PublicKeyMaterial::MlDsa { public_key, .. }
+                    | PublicKeyMaterial::SlhDsa { public_key, .. }
                     | PublicKeyMaterial::MlKem { public_key, .. }
                     | PublicKeyMaterial::HybridKem { public_key, .. }
                     | PublicKeyMaterial::CompositeMlDsa { public_key, .. },
@@ -2268,6 +2308,9 @@ impl TokenObject {
                 match self.projected_public_key().ok() {
                     Some(PublicKeyMaterial::MlDsa { parameter_set, .. }) => {
                         Some(ulong_attribute(parameter_set))
+                    }
+                    Some(PublicKeyMaterial::SlhDsa { parameter_set, .. }) => {
+                        Some(ulong_attribute(parameter_set_id(parameter_set)))
                     }
                     Some(PublicKeyMaterial::MlKem { parameter_set, .. }) => {
                         Some(ulong_attribute(parameter_set))

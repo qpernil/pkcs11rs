@@ -30,16 +30,30 @@ pub(crate) fn verify_init(
     mechanism: CK_MECHANISM_PTR,
     key: CK_OBJECT_HANDLE,
 ) -> Result<(), Error> {
+    verify_init_with_signature(session_handle, mechanism, key, None)
+}
+
+fn verify_init_with_signature(
+    session_handle: CK_SESSION_HANDLE,
+    mechanism: CK_MECHANISM_PTR,
+    key: CK_OBJECT_HANDLE,
+    signature: Option<(*const u8, CK_ULONG)>,
+) -> Result<(), Error> {
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, _flags, logged_in) = ctx.session_details(session_handle)?;
 
         if mechanism.is_null() {
-            return ctx
+            let operation = &mut ctx
                 .get_session_context_mut(session_handle)?
-                .verify_operation
-                .take()
-                .map(|_| ())
-                .ok_or_else(|| CKR_OPERATION_NOT_INITIALIZED.into());
+                .verify_operation;
+            if operation
+                .as_ref()
+                .is_none_or(|op| op.verification_signature.is_some() != signature.is_some())
+            {
+                return Err(CKR_OPERATION_NOT_INITIALIZED.into());
+            }
+            *operation = None;
+            return Ok(());
         }
 
         if ctx
@@ -51,6 +65,12 @@ pub(crate) fn verify_init(
         }
 
         let mechanism = unsafe { _as_ref(mechanism) }?;
+        if signature.is_some()
+            && mechanism.mechanism != CKM_SLH_DSA as CK_MECHANISM_TYPE
+            && crate::slh_dsa_mechanisms::module_prehash(mechanism.mechanism).is_none()
+        {
+            return Err(CKR_MECHANISM_INVALID.into());
+        }
         require_slot_mechanism(ctx, slot_id, mechanism.mechanism, CKF_VERIFY as CK_FLAGS)?;
         let gmac = aes_gmac_parameters(mechanism)?;
         let aes_mac_length = match &gmac {
@@ -79,6 +99,7 @@ pub(crate) fn verify_init(
         let eddsa_mechanism = mechanism.mechanism == CKM_EDDSA as CK_MECHANISM_TYPE;
         let composite = composite_ml_dsa_mechanism(mechanism.mechanism);
         let ml_dsa_mechanism = is_ml_dsa_mechanism(mechanism.mechanism);
+        let slh_dsa_mechanism = crate::slh_dsa_mechanisms::is_mechanism(mechanism.mechanism);
         let aes_mac_mechanism = aes_mac_length.is_some();
         let hmac_mechanism = hmac_key_type_and_length(mechanism.mechanism);
         if !rsa_mechanism
@@ -86,6 +107,7 @@ pub(crate) fn verify_init(
             && !eddsa_mechanism
             && composite.is_none()
             && !ml_dsa_mechanism
+            && !slh_dsa_mechanism
             && !aes_mac_mechanism
             && hmac_mechanism.is_none()
         {
@@ -167,6 +189,12 @@ pub(crate) fn verify_init(
                         Some(KeyMaterial::Public(PublicKeyMaterial::Ec { .. }))
                     )))
             || composite_key_is_invalid
+            || (slh_dsa_mechanism
+                && (object.key_type != CKK_SLH_DSA as CK_KEY_TYPE
+                    || !matches!(
+                        asymmetric_key,
+                        Some(KeyMaterial::Public(PublicKeyMaterial::SlhDsa { .. }))
+                    )))
             || (ml_dsa_mechanism
                 && (object.key_type != CKK_ML_DSA as CK_KEY_TYPE
                     || !matches!(
@@ -177,9 +205,23 @@ pub(crate) fn verify_init(
             return Err(CKR_KEY_TYPE_INCONSISTENT.into());
         }
 
+        let verification_signature = if let Some((signature, size)) = signature {
+            let Some(KeyMaterial::Public(PublicKeyMaterial::SlhDsa { parameter_set, .. })) =
+                asymmetric_key.as_ref()
+            else {
+                return Err(CKR_KEY_TYPE_INCONSISTENT.into());
+            };
+            if size as usize != parameter_set.signature_length() {
+                return Err(CKR_SIGNATURE_LEN_RANGE.into());
+            }
+            Some(unsafe { from_raw_parts(signature, size as usize) }?.to_vec())
+        } else {
+            None
+        };
         ctx.get_session_context_mut(session_handle)?
             .verify_operation = Some(SignatureOperation {
             multipart: false,
+            verification_signature,
             prehash_state: super::signature_hash::context(mechanism.mechanism),
             key: asymmetric_key.unwrap_or_else(|| object.material.clone()),
             public_key: object.public_key.clone(),
@@ -239,6 +281,7 @@ pub(crate) fn verify(
         signature,
         signature_len,
         false,
+        false,
     )
 }
 
@@ -249,13 +292,18 @@ fn verify_with_mode(
     signature: *const u8,
     signature_len: CK_ULONG,
     finalizing: bool,
+    using_initialized_signature: bool,
 ) -> Result<(), Error> {
     with_session_context_mut(session_handle, |ctx| {
-        let mut operation = ctx
+        let state = &mut ctx
             .get_session_context_mut(session_handle)?
-            .verify_operation
-            .take()
-            .ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
+            .verify_operation;
+        if state.as_ref().is_none_or(|operation| {
+            operation.verification_signature.is_some() != using_initialized_signature
+        }) {
+            return Err(CKR_OPERATION_NOT_INITIALIZED.into());
+        }
+        let mut operation = state.take().ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
         if operation.multipart && !finalizing {
             return Err(CKR_OPERATION_ACTIVE.into());
         }
@@ -276,7 +324,10 @@ fn verify_with_mode(
             super::signature_hash::normalize(&mut operation.mechanism, digest)?;
         }
         let data = digest.as_deref().unwrap_or(&buffered_data);
-        let signature = unsafe { from_raw_parts(signature, signature_len as usize) }?;
+        let signature = match operation.verification_signature.as_deref() {
+            Some(signature) => signature,
+            None => unsafe { from_raw_parts(signature, signature_len as usize) }?,
+        };
         if let Some((_, full_length)) = hmac_key_type_and_length(operation.mechanism) {
             let expected_length = operation.mac_length.unwrap_or(full_length);
             if signature.len() != expected_length {
@@ -361,6 +412,34 @@ fn verify_with_mode(
             );
         }
         match &operation.key {
+            KeyMaterial::Public(PublicKeyMaterial::SlhDsa {
+                parameter_set,
+                public_key,
+            }) => {
+                let parameters = operation
+                    .pqc_parameters
+                    .as_ref()
+                    .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+                use software_key_core::post_quantum::{verify_slh_dsa, verify_slh_dsa_prehash};
+                match parameters.prehash {
+                    Some(hash) => verify_slh_dsa_prehash(
+                        *parameter_set,
+                        public_key,
+                        data,
+                        &parameters.context,
+                        hash,
+                        signature,
+                    ),
+                    None => verify_slh_dsa(
+                        *parameter_set,
+                        public_key,
+                        data,
+                        &parameters.context,
+                        signature,
+                    ),
+                }
+                .map_err(crate::slh_dsa_mechanisms::slh_dsa_error)
+            }
             KeyMaterial::Public(PublicKeyMaterial::CompositeMlDsa {
                 construction,
                 public_key,
@@ -552,7 +631,7 @@ ffi_entry_point! {
         part: *mut ::std::os::raw::c_uchar,
         part_len: ::std::os::raw::c_ulong,
     ) -> CK_RV {
-        map(super::shared::signature_update(session_handle, part, part_len, false))
+        map(super::shared::signature_update(session_handle, part, part_len, false, false))
     }
 }
 
@@ -564,7 +643,12 @@ ffi_entry_point! {
     ) -> CK_RV {
         let allowed = with_session_context_mut(session_handle, |ctx| {
             let session = ctx.get_session_context_mut(session_handle)?;
-            if session.verify_operation.as_ref().is_some_and(|op| op.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE) {
+            if session.verify_operation.as_ref().is_some_and(|op| {
+                op.verification_signature.is_none()
+                    && (op.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
+                    || op.mechanism == CKM_HASH_SLH_DSA as CK_MECHANISM_TYPE
+                    || op.mechanism == CKM_SLH_DSA as CK_MECHANISM_TYPE)
+            }) {
                 session.verify_operation = None;
                 return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
             }
@@ -578,7 +662,46 @@ ffi_entry_point! {
             signature,
             signature_len,
             true,
+            false,
         ))
+    }
+}
+
+ffi_entry_point! {
+    pub fn C_VerifySignatureInit(
+        session_handle: CK_SESSION_HANDLE,
+        mechanism: CK_MECHANISM_PTR,
+        key: CK_OBJECT_HANDLE,
+        signature: *mut u8,
+        signature_len: CK_ULONG,
+    ) -> CK_RV {
+        map(verify_init_with_signature(session_handle, mechanism, key, Some((signature, signature_len))))
+    }
+}
+
+ffi_entry_point! {
+    pub fn C_VerifySignature(
+        session_handle: CK_SESSION_HANDLE,
+        data: *mut u8,
+        data_len: CK_ULONG,
+    ) -> CK_RV {
+        map(verify_with_mode(session_handle, data, data_len, ptr::null(), 0, false, true))
+    }
+}
+
+ffi_entry_point! {
+    pub fn C_VerifySignatureUpdate(
+        session_handle: CK_SESSION_HANDLE,
+        part: *mut u8,
+        part_len: CK_ULONG,
+    ) -> CK_RV {
+        map(super::shared::signature_update(session_handle, part, part_len, false, true))
+    }
+}
+
+ffi_entry_point! {
+    pub fn C_VerifySignatureFinal(session_handle: CK_SESSION_HANDLE) -> CK_RV {
+        map(verify_with_mode(session_handle, ptr::null(), 0, ptr::null(), 0, true, true))
     }
 }
 

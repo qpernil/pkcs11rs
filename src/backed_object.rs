@@ -17,6 +17,7 @@ const PUBLIC_KEY_KIND_ML_DSA: u64 = 3;
 const PUBLIC_KEY_KIND_ML_KEM: u64 = 4;
 const PUBLIC_KEY_KIND_HYBRID_KEM: u64 = 5;
 const PUBLIC_KEY_KIND_COMPOSITE_ML_DSA: u64 = 6;
+const PUBLIC_KEY_KIND_SLH_DSA: u64 = 7;
 const BACKED_KEY_SCHEMA: &str = "pkcs11rs.backed-key";
 
 pub(crate) struct EncodedBackedObject {
@@ -171,6 +172,18 @@ fn encode_public_key_material(object: &TokenObject) -> Result<Vec<u8>, Error> {
         } => (
             PUBLIC_KEY_KIND_ML_DSA,
             vec![u8::try_from(*parameter_set).map_err(|_| Error::from(CKR_DATA_INVALID))?],
+            public_key.clone(),
+            false,
+        ),
+        PublicKeyMaterial::SlhDsa {
+            parameter_set,
+            public_key,
+        } => (
+            PUBLIC_KEY_KIND_SLH_DSA,
+            vec![
+                u8::try_from(crate::slh_dsa_mechanisms::parameter_set_id(*parameter_set))
+                    .map_err(|_| CKR_DATA_INVALID)?,
+            ],
             public_key.clone(),
             false,
         ),
@@ -692,6 +705,21 @@ fn decode_public_key_material(
                 return Err(CKR_DATA_INVALID.into());
             }
             KeyMaterial::Public(PublicKeyMaterial::MlDsa {
+                parameter_set,
+                public_key: second,
+            })
+        }
+        PUBLIC_KEY_KIND_SLH_DSA if key_type == CKK_SLH_DSA as CK_KEY_TYPE && !prefix => {
+            let [id] = first.as_slice() else {
+                return Err(CKR_DATA_INVALID.into());
+            };
+            let parameter_set =
+                crate::slh_dsa_mechanisms::parameter_set_from_id(CK_ULONG::from(*id))
+                    .map_err(|_| CKR_DATA_INVALID)?;
+            if second.len() != parameter_set.public_key_length() {
+                return Err(CKR_DATA_INVALID.into());
+            }
+            KeyMaterial::Public(PublicKeyMaterial::SlhDsa {
                 parameter_set,
                 public_key: second,
             })

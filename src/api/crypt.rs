@@ -34,7 +34,8 @@ pub(crate) use shared::{
 pub(crate) use sign::yubihsm_aes_cmac;
 pub use sign::{C_Sign, C_SignFinal, C_SignInit, C_SignRecover, C_SignRecoverInit, C_SignUpdate};
 pub use verify::{
-    C_Verify, C_VerifyFinal, C_VerifyInit, C_VerifyRecover, C_VerifyRecoverInit, C_VerifyUpdate,
+    C_Verify, C_VerifyFinal, C_VerifyInit, C_VerifyRecover, C_VerifyRecoverInit, C_VerifySignature,
+    C_VerifySignatureFinal, C_VerifySignatureInit, C_VerifySignatureUpdate, C_VerifyUpdate,
 };
 
 pub(crate) use verify::{verify, verify_init};

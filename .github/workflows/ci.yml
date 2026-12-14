@@ -211,7 +211,7 @@ jobs:
             pkg-config
 
       - name: Run published cryptographic known-answer tests
-        run: cargo test --release --manifest-path ../software-key-core/Cargo.toml --locked kat_
+        run: cargo test --release --manifest-path ../software-key-core/Cargo.toml --locked --features slh-dsa kat_
 
       - name: Run embedded virtual YubiKey PKCS #11 tests
         run: cargo test --locked --no-default-features --features embedded-virtual-yubikey preview_sign_embedded

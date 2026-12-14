@@ -620,6 +620,7 @@ pub(crate) fn generate_key_pair(
                     || x == CKM_EC_EDWARDS_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || x == CKM_EC_MONTGOMERY_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || x == CKM_ML_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE
+                    || x == CKM_SLH_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || x == CKM_ML_KEM_KEY_PAIR_GEN as CK_MECHANISM_TYPE
                     || composite_ml_dsa_generation(x).is_some()
                     || x == CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN
@@ -1283,6 +1284,25 @@ fn software_generate_key_pair(
                 ),
             )
         }
+        x if x == CKM_SLH_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE => {
+            if template_attribute(private_template, CKA_PARAMETER_SET as CK_ATTRIBUTE_TYPE)
+                .is_some()
+            {
+                return Err(CKR_TEMPLATE_INCONSISTENT.into());
+            }
+            let parameter_set = read_ulong_template_attribute(
+                template_attribute(public_template, CKA_PARAMETER_SET as CK_ATTRIBUTE_TYPE)
+                    .ok_or(CKR_TEMPLATE_INCOMPLETE)?,
+            )
+            .map_err(Error::from)?;
+            let parameter_set = crate::slh_dsa_mechanisms::parameter_set_from_id(parameter_set)?;
+            let key = crate::SlhDsaPrivateKey::generate(parameter_set)
+                .map_err(crate::slh_dsa_mechanisms::slh_dsa_error)?;
+            (
+                CKK_SLH_DSA as CK_KEY_TYPE,
+                SoftwarePrivateKeyMaterial::SlhDsa(key),
+            )
+        }
         x if x == CKM_ML_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE => {
             let parameter_set = read_ulong_template_attribute(
                 template_attribute(public_template, CKA_PARAMETER_SET as CK_ATTRIBUTE_TYPE)
@@ -1776,6 +1796,7 @@ fn project_public_key_object(
                     || x == CKK_EC_EDWARDS as CK_KEY_TYPE
                     || composite_ml_dsa_key_construction(x).is_some()
                     || x == CKK_ML_DSA as CK_KEY_TYPE
+                    || x == CKK_SLH_DSA as CK_KEY_TYPE
             )
     {
         return Err(CKR_TEMPLATE_INCONSISTENT.into());

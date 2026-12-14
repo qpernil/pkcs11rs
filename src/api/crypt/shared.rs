@@ -27,6 +27,7 @@ pub(super) fn signature_update(
     part: *const u8,
     part_len: CK_ULONG,
     signing: bool,
+    using_initialized_signature: bool,
 ) -> Result<(), Error> {
     with_session_context_mut(session_handle, |ctx| {
         let session = ctx.get_session_context_mut(session_handle)?;
@@ -35,10 +36,19 @@ pub(super) fn signature_update(
         } else {
             &mut session.verify_operation
         };
+        if state.as_ref().is_some_and(|operation| {
+            operation.verification_signature.is_some() != using_initialized_signature
+        }) {
+            return Err(CKR_OPERATION_NOT_INITIALIZED.into());
+        }
         let result = (|| {
             let operation = state.as_mut().ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
             let part = unsafe { from_raw_parts(part, part_len as usize) }?;
             if operation.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
+                || operation.mechanism == CKM_HASH_SLH_DSA as CK_MECHANISM_TYPE
+                || (!signing
+                    && !using_initialized_signature
+                    && operation.mechanism == CKM_SLH_DSA as CK_MECHANISM_TYPE)
                 || (signing
                     && (crate::oath::is_mechanism(operation.mechanism)
                         || operation.mechanism == CKM_PKCS11RS_FIDO_ASSERTION))

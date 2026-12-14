@@ -233,21 +233,6 @@ session_unsupported_stub!(
 session_unsupported_stub!(C_MessageVerifyFinal());
 
 session_unsupported_stub!(
-    C_VerifySignatureInit(
-        mechanism: *mut CK_MECHANISM,
-        key: CK_OBJECT_HANDLE,
-        signature: *mut ::std::os::raw::c_uchar,
-        signature_len: ::std::os::raw::c_ulong,
-    )
-);
-session_unsupported_stub!(
-    C_VerifySignature(data: *mut ::std::os::raw::c_uchar, data_len: ::std::os::raw::c_ulong)
-);
-session_unsupported_stub!(
-    C_VerifySignatureUpdate(part: *mut ::std::os::raw::c_uchar, part_len: ::std::os::raw::c_ulong)
-);
-session_unsupported_stub!(C_VerifySignatureFinal());
-session_unsupported_stub!(
     C_GetSessionValidationFlags(type_: CK_SESSION_VALIDATION_FLAGS_TYPE, flags: *mut CK_FLAGS)
 );
 session_unsupported_stub!(

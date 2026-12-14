@@ -79,6 +79,7 @@ fn software_sign_mechanism_supported(
                 mechanism == CKM_ECDSA as CK_MECHANISM_TYPE || piv_is_hashed_ecdsa(mechanism)
             }
         },
+        SoftwarePrivateKeyMaterial::SlhDsa(_) => crate::slh_dsa_mechanisms::is_mechanism(mechanism),
         SoftwarePrivateKeyMaterial::Montgomery(_) => false,
         SoftwarePrivateKeyMaterial::MlKem(_) => false,
         SoftwarePrivateKeyMaterial::HybridKem(_) => false,
@@ -96,6 +97,7 @@ fn software_signature_length(key: &SoftwarePrivateKeyMaterial) -> Result<usize, 
             KeyKind::MlDsa(parameter_set) => Ok(parameter_set.signature_length()),
             KeyKind::Ec(curve) => Ok(ec_parameters(curve)?.coordinate_length * 2),
         },
+        SoftwarePrivateKeyMaterial::SlhDsa(key) => Ok(key.parameter_set().signature_length()),
         SoftwarePrivateKeyMaterial::Montgomery(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::MlKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::HybridKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
@@ -119,6 +121,15 @@ fn software_sign(
             .map(|digest| digest.unwrap_or_else(|| data.to_vec()))
     };
     match key {
+        SoftwarePrivateKeyMaterial::SlhDsa(key) => {
+            let parameters = pqc_parameters.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            let mode = parameters.randomization();
+            match parameters.prehash {
+                Some(hash) => key.sign_prehash(data, &parameters.context, hash, mode),
+                None => key.sign(data, &parameters.context, mode),
+            }
+            .map_err(crate::slh_dsa_mechanisms::slh_dsa_error)
+        }
         SoftwarePrivateKeyMaterial::CompositeMlDsa(key) => {
             if composite_ml_dsa_mechanism(mechanism) != Some(key.construction()) {
                 return Err(CKR_KEY_TYPE_INCONSISTENT.into());
@@ -480,6 +491,7 @@ fn sign_init(
                 composite_ml_dsa_mechanism(x).ok_or(CKR_MECHANISM_INVALID)?,
             ),
             x if is_ml_dsa_mechanism(x) => CKK_ML_DSA as CK_KEY_TYPE,
+            x if crate::slh_dsa_mechanisms::is_mechanism(x) => CKK_SLH_DSA as CK_KEY_TYPE,
             x if x == CKM_AES_CMAC as CK_MECHANISM_TYPE
                 || x == CKM_AES_CMAC_GENERAL as CK_MECHANISM_TYPE
                 || x == CKM_AES_GMAC as CK_MECHANISM_TYPE =>
@@ -584,6 +596,7 @@ fn sign_init(
         };
         ctx.get_session_context_mut(session_handle)?.sign_operation = Some(SignatureOperation {
             multipart: false,
+            verification_signature: None,
             prehash_state: super::signature_hash::context(mechanism.mechanism),
             key: object.material.clone(),
             public_key: object.public_key.clone(),
@@ -850,7 +863,8 @@ fn sign(
             .ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
         if finalizing
             && (crate::oath::is_mechanism(operation.mechanism)
-                || operation.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE)
+                || operation.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
+                || operation.mechanism == CKM_HASH_SLH_DSA as CK_MECHANISM_TYPE)
         {
             ctx.get_session_context_mut(session_handle)?.sign_operation = None;
             return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
@@ -1136,7 +1150,7 @@ ffi_entry_point! {
         part: *mut ::std::os::raw::c_uchar,
         part_len: ::std::os::raw::c_ulong,
     ) -> CK_RV {
-        map(super::shared::signature_update(session_handle, part, part_len, true))
+        map(super::shared::signature_update(session_handle, part, part_len, true, false))
     }
 }
 

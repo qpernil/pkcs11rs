@@ -1910,6 +1910,9 @@ fn decode_stored_private_key_info(
 pub(crate) fn material_to_pkcs8(
     material: &SoftwarePrivateKeyMaterial,
 ) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if let SoftwarePrivateKeyMaterial::SlhDsa(key) = material {
+        return key.to_pkcs8_der().map_err(|_| CKR_DATA_INVALID.into());
+    }
     if let SoftwarePrivateKeyMaterial::CompositeMlDsa(key) = material {
         return key
             .to_pkcs8_der()
@@ -2003,6 +2006,11 @@ fn ec_pkcs8(curve: EcCurve, scalar: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> 
 
 fn material_from_pkcs8(encoded: &[u8]) -> Result<SoftwarePrivateKeyMaterial, Error> {
     let info = PrivateKeyInfoRef::from_der(encoded).map_err(|_| CKR_DATA_INVALID)?;
+    if crate::SlhDsaParameterSet::from_oid(info.algorithm.oid).is_some() {
+        return crate::SlhDsaPrivateKey::from_pkcs8_der(encoded)
+            .map(SoftwarePrivateKeyMaterial::SlhDsa)
+            .map_err(|_| CKR_DATA_INVALID.into());
+    }
     if CompositeMlDsaConstruction::from_oid(info.algorithm.oid).is_some() {
         return CompositeMlDsaPrivateKey::from_pkcs8_der(encoded)
             .map(SoftwarePrivateKeyMaterial::CompositeMlDsa)
@@ -2405,6 +2413,9 @@ mod tests {
                 CompositeMlDsaPrivateKey::generate(CompositeMlDsaConstruction::MlDsa44Ed25519)
                     .unwrap(),
             ),
+            SoftwarePrivateKeyMaterial::SlhDsa(
+                crate::SlhDsaPrivateKey::generate(crate::SlhDsaParameterSet::Shake128f).unwrap(),
+            ),
             SoftwarePrivateKeyMaterial::Signing(rsa),
             signing(SignatureScheme::EcdsaP224Sha224, scalar(28)),
             signing(SignatureScheme::EcdsaP256Sha256, scalar(32)),
@@ -2482,6 +2493,7 @@ mod tests {
             }
             assert!(
                 CompositeMlDsaConstruction::from_oid(info.algorithm.oid).is_some()
+                    || crate::SlhDsaParameterSet::from_oid(info.algorithm.oid).is_some()
                     || info.algorithm.oid == EC_PUBLIC_KEY_OID
                     || info.algorithm.oid == ED25519_OID
                     || info.algorithm.oid == ED448_OID
@@ -2533,11 +2545,14 @@ mod tests {
                     .unwrap(),
             ));
         }
+        let slh_dsa =
+            crate::SlhDsaPrivateKey::generate(crate::SlhDsaParameterSet::Shake128f).unwrap();
+        expected.push(SoftwarePrivateKeyMaterial::SlhDsa(slh_dsa));
         for (index, material) in expected.iter().enumerate() {
             let mut original = object(material.clone());
             original.id = vec![index as u8];
-            original.sign = index < 3;
-            original.decapsulate = index >= 3;
+            original.decapsulate = matches!(material, SoftwarePrivateKeyMaterial::MlKem(_));
+            original.sign = !original.decapsulate;
             original.derive = false;
             store.put_object(7, &master, &original).unwrap();
         }
@@ -2573,6 +2588,23 @@ mod tests {
                     let (ciphertext, shared) =
                         ml_kem_encapsulate(key.parameter_set(), &key.public_key()).unwrap();
                     assert_eq!(key.decapsulate(&ciphertext).unwrap(), shared);
+                }
+                SoftwarePrivateKeyMaterial::SlhDsa(key) => {
+                    let signature = key
+                        .sign(
+                            b"restored key",
+                            &[],
+                            software_key_core::post_quantum::SlhDsaRandomization::Deterministic,
+                        )
+                        .unwrap();
+                    software_key_core::post_quantum::verify_slh_dsa(
+                        key.parameter_set(),
+                        key.public_key(),
+                        b"restored key",
+                        &[],
+                        &signature,
+                    )
+                    .unwrap();
                 }
                 _ => panic!("standalone PQC key"),
             }

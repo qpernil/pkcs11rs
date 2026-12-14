@@ -424,6 +424,8 @@ For a hashed mechanism, `hashAlg` must match the mechanism's message hash;
 | `CKM_ML_DSA` | 1312–2592 bytes | `CKF_SIGN \| CKF_VERIFY` |
 | `CKM_HASH_ML_DSA` | 1312–2592 bytes | `CKF_SIGN \| CKF_VERIFY` |
 | `CKM_HASH_ML_DSA_SHA224/256/384/512`, `CKM_HASH_ML_DSA_SHA3_224/256/384/512`, `CKM_HASH_ML_DSA_SHAKE128/256` | 1312–2592 bytes | `CKF_SIGN \| CKF_VERIFY` |
+| `CKM_SLH_DSA_KEY_PAIR_GEN` | 32–64 bytes | `CKF_GENERATE_KEY_PAIR` |
+| `CKM_SLH_DSA`, `CKM_HASH_SLH_DSA` and the ten hash-specific variants | 32–64 bytes | `CKF_SIGN \| CKF_VERIFY` |
 | `CKM_ML_KEM_KEY_PAIR_GEN` | 800–1568 bytes | `CKF_GENERATE_KEY_PAIR` |
 | `CKM_ML_KEM` | 800–1568 bytes | `CKF_ENCAPSULATE \| CKF_DECAPSULATE` |
 | `CKM_PKCS11RS_MLDSA44_P256_KEY_PAIR_GEN`, `CKM_PKCS11RS_MLDSA44_P256` | 1377 bytes | `CKF_GENERATE_KEY_PAIR` or `CKF_SIGN \| CKF_VERIFY` |
@@ -508,6 +510,34 @@ only the hash state. Final consumes the digest; length queries and short-output
 retries preserve the live hash state. Software signing consumes the digest directly; device backends
 send only the prehash identifier and digest through the existing signing
 request. Device-side HashML-DSA does not prehash the original message.
+
+### SLH-DSA parameters and key attributes
+
+The software token uses `software-key-core` for all twelve FIPS 205 SHA-2 and
+SHAKE parameter sets. Use `CKA_PARAMETER_SET` in the public template with
+`CKM_SLH_DSA_KEY_PAIR_GEN` and omit it from the private template. Both objects
+expose the selected parameter set and use `CKK_SLH_DSA`. Public `CKA_VALUE`
+holds `PK.seed || PK.root`. Private `CKA_VALUE` holds
+`SK.seed || SK.prf || PK.seed || PK.root` and follows the normal sensitive
+attribute rules. Private imports validate that the supplied root matches the
+seeds. Public-key info and encrypted private-key storage use the RFC 9909
+encodings.
+
+`CKM_SLH_DSA` takes the original message. `CKM_HASH_SLH_DSA` takes a
+caller-computed SHA-2 or SHA-3 digest in a single-part operation and uses
+`CK_HASH_SIGN_ADDITIONAL_CONTEXT` to select the hash. The ten
+`CKM_HASH_SLH_DSA_<hash>` variants hash the message on the software token,
+including SHAKE128 and SHAKE256, and support multipart sign and verify.
+Pure SLH-DSA and the hash-specific variants accept optional
+`CK_SIGN_ADDITIONAL_CONTEXT` with up to 255 context bytes. Signing supports
+all three hedge modes. Verification ignores the hedge mode. For pure
+SLH-DSA, use `C_Verify` for a single part or the PKCS #11 3.2
+`C_VerifySignature*` interface for multipart verification.
+
+Signature sizes range from 7,856 to 49,856 bytes. The mechanisms are
+advertised on the software token. PKCS #11 tests cover all parameter sets,
+malformed imports, and output-buffer retries. The shared crate verifies a
+deterministic HashSLH-DSA known-answer vector from NIST ACVP.
 
 ### ML-KEM parameters and key attributes
 

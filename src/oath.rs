@@ -546,6 +546,7 @@ pub(crate) fn sign_init(
     }
     ctx.get_session_context_mut(session)?.sign_operation = Some(SignatureOperation {
         multipart: false,
+        verification_signature: None,
         prehash_state: None,
         key: object.material,
         public_key: None,

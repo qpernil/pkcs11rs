@@ -86,6 +86,8 @@ mod pqc_matrix;
 #[cfg(all(feature = "embedded-virtual-yubikey", not(feature = "abi-tests")))]
 #[path = "preview_sign_embedded.rs"]
 mod preview_sign_embedded;
+#[path = "slh_dsa.rs"]
+mod slh_dsa;
 #[path = "wrap.rs"]
 mod wrap;
 #[cfg(not(feature = "abi-tests"))]
@@ -11836,28 +11838,6 @@ fn assert_session_entry_points_return(session: CK_SESSION_HANDLE, expected: CK_R
     assert_stub!(
         "C_MessageVerifyFinal",
         crate::api::C_MessageVerifyFinal(session)
-    );
-    assert_stub!(
-        "C_VerifySignatureInit",
-        crate::api::C_VerifySignatureInit(
-            session,
-            ::std::ptr::null_mut(),
-            0,
-            data.as_mut_ptr(),
-            data.len() as CK_ULONG
-        )
-    );
-    assert_stub!(
-        "C_VerifySignature",
-        crate::api::C_VerifySignature(session, data.as_mut_ptr(), data.len() as CK_ULONG)
-    );
-    assert_stub!(
-        "C_VerifySignatureUpdate",
-        crate::api::C_VerifySignatureUpdate(session, data.as_mut_ptr(), data.len() as CK_ULONG)
-    );
-    assert_stub!(
-        "C_VerifySignatureFinal",
-        crate::api::C_VerifySignatureFinal(session)
     );
     assert_stub!(
         "C_GetSessionValidationFlags",

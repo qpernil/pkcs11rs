@@ -1511,6 +1511,24 @@ fn build_imported_key_material(
         }
         (class, key_type)
             if class == CKO_PUBLIC_KEY as CK_OBJECT_CLASS
+                && key_type == CKK_SLH_DSA as CK_KEY_TYPE =>
+        {
+            let parameter_set = crate::slh_dsa_mechanisms::parameter_set_from_id(
+                required_parameter_set(&mut components)?,
+            )?;
+            let value = components
+                .remove(&(CKA_VALUE as CK_ATTRIBUTE_TYPE))
+                .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+            if value.len() != parameter_set.public_key_length() {
+                return Err(CKR_ATTRIBUTE_VALUE_INVALID.into());
+            }
+            KeyMaterial::Public(PublicKeyMaterial::SlhDsa {
+                parameter_set,
+                public_key: value.to_vec(),
+            })
+        }
+        (class, key_type)
+            if class == CKO_PUBLIC_KEY as CK_OBJECT_CLASS
                 && key_type == CKK_ML_DSA as CK_KEY_TYPE =>
         {
             let parameter_set = required_parameter_set(&mut components)?;
@@ -1670,6 +1688,21 @@ fn build_imported_key_material(
                 )
             };
             KeyMaterial::SoftwarePrivate(material)
+        }
+        (class, key_type)
+            if class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS
+                && key_type == CKK_SLH_DSA as CK_KEY_TYPE =>
+        {
+            let parameter_set = crate::slh_dsa_mechanisms::parameter_set_from_id(
+                required_parameter_set(&mut components)?,
+            )?;
+            let value = components
+                .remove(&(CKA_VALUE as CK_ATTRIBUTE_TYPE))
+                .ok_or(CKR_TEMPLATE_INCOMPLETE)?;
+            KeyMaterial::SoftwarePrivate(SoftwarePrivateKeyMaterial::SlhDsa(
+                crate::SlhDsaPrivateKey::from_serialized(parameter_set, &value)
+                    .map_err(crate::slh_dsa_mechanisms::slh_dsa_error)?,
+            ))
         }
         (class, key_type)
             if class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS

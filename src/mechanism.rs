@@ -169,6 +169,19 @@ pub(crate) fn mechanism_name(type_: CK_MECHANISM_TYPE) -> Option<&'static std::f
         CKM_EC_EDWARDS_KEY_PAIR_GEN,
         CKM_EC_MONTGOMERY_KEY_PAIR_GEN,
         CKM_EDDSA,
+        CKM_SLH_DSA_KEY_PAIR_GEN,
+        CKM_SLH_DSA,
+        CKM_HASH_SLH_DSA,
+        CKM_HASH_SLH_DSA_SHA224,
+        CKM_HASH_SLH_DSA_SHA256,
+        CKM_HASH_SLH_DSA_SHA384,
+        CKM_HASH_SLH_DSA_SHA512,
+        CKM_HASH_SLH_DSA_SHA3_224,
+        CKM_HASH_SLH_DSA_SHA3_256,
+        CKM_HASH_SLH_DSA_SHA3_384,
+        CKM_HASH_SLH_DSA_SHA3_512,
+        CKM_HASH_SLH_DSA_SHAKE128,
+        CKM_HASH_SLH_DSA_SHAKE256,
         CKM_ML_DSA_KEY_PAIR_GEN,
         CKM_ML_DSA,
         CKM_HASH_ML_DSA,
@@ -698,6 +711,23 @@ pub(crate) fn software_private_mechanisms() -> Vec<MechanismDetails> {
             flags: (CKF_SIGN | CKF_EC_F_P | CKF_EC_NAMEDCURVE) as CK_FLAGS,
         });
     }
+    mechanisms.push(MechanismDetails {
+        type_: CKM_SLH_DSA_KEY_PAIR_GEN as _,
+        min_key_size: 32,
+        max_key_size: 64,
+        flags: CKF_GENERATE_KEY_PAIR as _,
+    });
+    mechanisms.extend(
+        [CKM_SLH_DSA, CKM_HASH_SLH_DSA]
+            .into_iter()
+            .chain(crate::slh_dsa_mechanisms::HASH_MECHANISMS.map(|(mechanism, _)| mechanism))
+            .map(|mechanism| MechanismDetails {
+                type_: mechanism as _,
+                min_key_size: 32,
+                max_key_size: 64,
+                flags: (CKF_SIGN | CKF_VERIFY) as _,
+            }),
+    );
     mechanisms
 }
 

@@ -17,6 +17,7 @@ impl PqcSignatureParameters {
 
 pub(super) fn module_prehash(mechanism: CK_MECHANISM_TYPE) -> Option<SignaturePrehash> {
     ml_dsa_module_prehash(mechanism)
+        .or_else(|| crate::slh_dsa_mechanisms::module_prehash(mechanism))
 }
 
 pub(super) fn parameters(
@@ -24,11 +25,13 @@ pub(super) fn parameters(
     verifying: bool,
 ) -> Result<Option<PqcSignatureParameters>, Error> {
     if mechanism.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
+        || mechanism.mechanism == CKM_HASH_SLH_DSA as CK_MECHANISM_TYPE
         || module_prehash(mechanism.mechanism).is_some()
     {
         return prehash_parameters(mechanism, verifying).map(Some);
     }
     if mechanism.mechanism != CKM_ML_DSA as CK_MECHANISM_TYPE
+        && mechanism.mechanism != CKM_SLH_DSA as CK_MECHANISM_TYPE
         && composite_ml_dsa_mechanism(mechanism.mechanism).is_none()
     {
         return Ok(None);

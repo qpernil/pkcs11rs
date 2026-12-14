@@ -136,6 +136,13 @@ pub(crate) fn operations(key: &TokenObject, m: CK_MECHANISM_TYPE) -> CK_FLAGS {
                 0
             }
         }
+        x if crate::slh_dsa_mechanisms::is_mechanism(x) => {
+            if key.key_type == CKK_SLH_DSA as CK_KEY_TYPE {
+                CKF_SIGN | CKF_VERIFY
+            } else {
+                0
+            }
+        }
         x if x == CKM_ML_KEM as CK_MECHANISM_TYPE => {
             if key.key_type == CKK_ML_KEM as CK_KEY_TYPE {
                 CKF_ENCAPSULATE | CKF_DECAPSULATE

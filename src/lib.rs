@@ -25,7 +25,7 @@ pub(crate) use software_key_core::software_signing::SignatureScheme;
 pub(crate) use software_key_core::{
     composite_ml_dsa::{CompositeMlDsaConstruction, CompositeMlDsaPrivateKey},
     hybrid_kem::{HybridKemConstruction, HybridKemPrivateKey},
-    post_quantum::MlDsaParameterSet,
+    post_quantum::{MlDsaParameterSet, SlhDsaParameterSet, SlhDsaPrivateKey},
     software_key_agreement::{MontgomeryCurve, SoftwareMontgomeryKey},
     software_signing::{EcCurve, EdwardsCurve, KeyKind, SoftwarePublicKey, SoftwareSigningKey},
 };
@@ -98,6 +98,7 @@ mod pkcs11_provider;
 mod pkcs11_uri;
 mod platform_crypto;
 mod secure_channel_crypto;
+mod slh_dsa_mechanisms;
 mod software_key_ops;
 mod software_storage;
 pub(crate) use software_storage::SoftwareTokenStore;
