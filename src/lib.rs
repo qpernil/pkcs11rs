@@ -25,7 +25,7 @@ pub(crate) use software_key_core::software_signing::SignatureScheme;
 pub(crate) use software_key_core::{
     composite_ml_dsa::{CompositeMlDsaConstruction, CompositeMlDsaPrivateKey},
     hybrid_kem::{HybridKemConstruction, HybridKemPrivateKey},
-    post_quantum::{MlDsaParameterSet, MlDsaPrivateKey},
+    post_quantum::MlDsaParameterSet,
     software_key_agreement::{MontgomeryCurve, SoftwareMontgomeryKey},
     software_signing::{EcCurve, EdwardsCurve, KeyKind, SoftwarePublicKey, SoftwareSigningKey},
 };

@@ -2,9 +2,9 @@ use crate::{
     CKR_DATA_INVALID, CKR_DEVICE_ERROR, CKR_ENCRYPTED_DATA_INVALID, CKR_PIN_INCORRECT,
     CKR_PIN_LEN_RANGE, CompositeMlDsaConstruction, CompositeMlDsaPrivateKey, EcCurve, EdwardsCurve,
     Error, GcmParameters, HybridKemConstruction, HybridKemPrivateKey, KeyKind, KeyMaterial,
-    MlDsaParameterSet, MlDsaPrivateKey, MontgomeryCurve, SoftwareMontgomeryKey,
-    SoftwarePrivateKeyMaterial, SoftwarePrivateKeyMaterialExt, SoftwareSigningKey, TokenObject,
-    ec_curve_from_parameters, ec_curve_parameters, secure_channel_crypto,
+    MontgomeryCurve, SoftwareMontgomeryKey, SoftwarePrivateKeyMaterial,
+    SoftwarePrivateKeyMaterialExt, SoftwareSigningKey, TokenObject, ec_curve_from_parameters,
+    ec_curve_parameters, hybrid_kem_key_oid, secure_channel_crypto,
 };
 use der::{
     Decode, Encode, SecretDocument, Sequence, Tag, ValueOrd,
@@ -19,6 +19,9 @@ use pkcs8::{
     spki::{AlgorithmIdentifierOwned, AlgorithmIdentifierRef, ObjectIdentifier},
 };
 use rsa::pkcs1::EncodeRsaPrivateKey;
+use software_key_core::post_quantum::{
+    MlDsaParameterSet, MlDsaPrivateKey, MlKemParameterSet, MlKemPrivateKey,
+};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -67,18 +70,6 @@ const ED25519_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.112"
 const ED448_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.113");
 const X25519_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110");
 const X448_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.111");
-const ML_DSA_44_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.17");
-const ML_DSA_65_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
-const ML_DSA_87_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
-const ML_KEM_512_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.1");
-const ML_KEM_768_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.2");
-const ML_KEM_1024_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.3");
-const HYBRID_MLKEM768_P256_OID: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.1");
-const HYBRID_MLKEM768_X25519_OID: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.2");
-const HYBRID_MLKEM1024_P384_OID: ObjectIdentifier =
-    ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.3");
 const FRIENDLY_NAME_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.20");
 const LOCAL_KEY_ID_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.9.21");
 // UUIDv5(URL namespace,
@@ -1925,34 +1916,15 @@ pub(crate) fn material_to_pkcs8(
             .map_err(|_| Error::from(CKR_DATA_INVALID));
     }
     if let SoftwarePrivateKeyMaterial::HybridKem(key) = material {
-        let oid = match key.construction() {
-            HybridKemConstruction::MlKem768P256 => HYBRID_MLKEM768_P256_OID,
-            HybridKemConstruction::MlKem768X25519 => HYBRID_MLKEM768_X25519_OID,
-            HybridKemConstruction::MlKem1024P384 => HYBRID_MLKEM1024_P384_OID,
-        };
-        let seed = key.seed();
-        let info = PrivateKeyInfoRef::new(
-            AlgorithmIdentifierRef {
-                oid,
-                parameters: None,
-            },
-            OctetStringRef::new(seed.as_ref()).map_err(|_| Error::from(CKR_DATA_INVALID))?,
-        );
-        let document =
-            SecretDocument::encode_msg(&info).map_err(|_| Error::from(CKR_DATA_INVALID))?;
-        return Ok(Zeroizing::new(document.as_bytes().to_vec()));
+        return key
+            .to_pkcs8_der(hybrid_kem_key_oid(key.construction()))
+            .map_err(|_| CKR_DATA_INVALID.into());
     }
-    let post_quantum = match material {
-        SoftwarePrivateKeyMaterial::Signing(SoftwareSigningKey::MlDsa(key)) => {
-            key.to_pkcs8_der().ok().map(|encoded| encoded.to_vec())
-        }
-        SoftwarePrivateKeyMaterial::MlKem(key) => {
-            key.to_pkcs8_der().ok().map(|encoded| encoded.to_vec())
-        }
-        _ => None,
-    };
-    if let Some(document) = post_quantum {
-        return Ok(Zeroizing::new(document));
+    if let SoftwarePrivateKeyMaterial::Signing(SoftwareSigningKey::MlDsa(key)) = material {
+        return key.to_pkcs8_der().map_err(|_| CKR_DATA_INVALID.into());
+    }
+    if let SoftwarePrivateKeyMaterial::MlKem(key) = material {
+        return key.to_pkcs8_der().map_err(|_| CKR_DATA_INVALID.into());
     }
     if let SoftwarePrivateKeyMaterial::Signing(SoftwareSigningKey::Rsa(key)) = material {
         let pkcs1 = key
@@ -2036,82 +2008,24 @@ fn material_from_pkcs8(encoded: &[u8]) -> Result<SoftwarePrivateKeyMaterial, Err
             .map(SoftwarePrivateKeyMaterial::CompositeMlDsa)
             .map_err(|_| Error::from(CKR_DATA_INVALID));
     }
-    let construction = if info.algorithm.oid == HYBRID_MLKEM768_P256_OID {
-        Some(HybridKemConstruction::MlKem768P256)
-    } else if info.algorithm.oid == HYBRID_MLKEM768_X25519_OID {
-        Some(HybridKemConstruction::MlKem768X25519)
-    } else if info.algorithm.oid == HYBRID_MLKEM1024_P384_OID {
-        Some(HybridKemConstruction::MlKem1024P384)
-    } else {
-        None
-    };
-    if let Some(construction) = construction {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return HybridKemPrivateKey::from_seed_slice(construction, info.private_key.as_bytes())
+    if let Some(construction) = HybridKemConstruction::ALL
+        .into_iter()
+        .find(|&construction| hybrid_kem_key_oid(construction) == info.algorithm.oid)
+    {
+        return HybridKemPrivateKey::from_pkcs8_der(construction, info.algorithm.oid, encoded)
             .map(SoftwarePrivateKeyMaterial::HybridKem)
-            .map_err(|_| Error::from(CKR_DATA_INVALID));
+            .map_err(|_| CKR_DATA_INVALID.into());
     }
-    if info.algorithm.oid == ML_DSA_44_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return MlDsaPrivateKey::from_pkcs8_der(MlDsaParameterSet::MlDsa44, encoded)
+    if let Some(parameter_set) = MlDsaParameterSet::from_oid(info.algorithm.oid) {
+        return MlDsaPrivateKey::from_pkcs8_der(parameter_set, encoded)
             .map(SoftwareSigningKey::MlDsa)
             .map(SoftwarePrivateKeyMaterial::Signing)
-            .map_err(|_| Error::from(CKR_DATA_INVALID));
+            .map_err(|_| CKR_DATA_INVALID.into());
     }
-    if info.algorithm.oid == ML_DSA_65_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return MlDsaPrivateKey::from_pkcs8_der(MlDsaParameterSet::MlDsa65, encoded)
-            .map(SoftwareSigningKey::MlDsa)
-            .map(SoftwarePrivateKeyMaterial::Signing)
-            .map_err(|_| Error::from(CKR_DATA_INVALID));
-    }
-    if info.algorithm.oid == ML_DSA_87_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return MlDsaPrivateKey::from_pkcs8_der(MlDsaParameterSet::MlDsa87, encoded)
-            .map(SoftwareSigningKey::MlDsa)
-            .map(SoftwarePrivateKeyMaterial::Signing)
-            .map_err(|_| Error::from(CKR_DATA_INVALID));
-    }
-    if info.algorithm.oid == ML_KEM_512_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return software_key_core::post_quantum::MlKemPrivateKey::from_pkcs8_der(
-            software_key_core::post_quantum::MlKemParameterSet::MlKem512,
-            encoded,
-        )
-        .map(SoftwarePrivateKeyMaterial::MlKem)
-        .map_err(|_| Error::from(CKR_DATA_INVALID));
-    }
-    if info.algorithm.oid == ML_KEM_768_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return software_key_core::post_quantum::MlKemPrivateKey::from_pkcs8_der(
-            software_key_core::post_quantum::MlKemParameterSet::MlKem768,
-            encoded,
-        )
-        .map(SoftwarePrivateKeyMaterial::MlKem)
-        .map_err(|_| Error::from(CKR_DATA_INVALID));
-    }
-    if info.algorithm.oid == ML_KEM_1024_OID {
-        if info.algorithm.parameters.is_some() {
-            return Err(CKR_DATA_INVALID.into());
-        }
-        return software_key_core::post_quantum::MlKemPrivateKey::from_pkcs8_der(
-            software_key_core::post_quantum::MlKemParameterSet::MlKem1024,
-            encoded,
-        )
-        .map(SoftwarePrivateKeyMaterial::MlKem)
-        .map_err(|_| Error::from(CKR_DATA_INVALID));
+    if let Some(parameter_set) = MlKemParameterSet::from_oid(info.algorithm.oid) {
+        return MlKemPrivateKey::from_pkcs8_der(parameter_set, encoded)
+            .map(SoftwarePrivateKeyMaterial::MlKem)
+            .map_err(|_| CKR_DATA_INVALID.into());
     }
     if info.algorithm.oid == pkcs8::ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1") {
         if info.algorithm.parameters != Some(AnyRef::NULL) {
@@ -2207,6 +2121,20 @@ fn material_from_ec_scalar(
 
 #[cfg(test)]
 mod tests {
+    const ML_DSA_44_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.17");
+    const ML_DSA_65_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.18");
+    const ML_DSA_87_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.3.19");
+    const ML_KEM_512_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.1");
+    const ML_KEM_768_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.2");
+    const ML_KEM_1024_OID: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.3");
+    const HYBRID_MLKEM768_P256_OID: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.1");
+    const HYBRID_MLKEM768_X25519_OID: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.2");
+    const HYBRID_MLKEM1024_P384_OID: ObjectIdentifier =
+        ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.3");
+
     use super::*;
     use crate::CKM_RSA_PKCS_KEY_PAIR_GEN;
     use pkcs8::EncryptedPrivateKeyInfoRef;

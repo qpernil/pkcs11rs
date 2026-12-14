@@ -1252,30 +1252,33 @@ pub(crate) fn ml_kem_public_key_info(
     shared_ml_kem_public_key_info(parameter_set, public_key).ok()
 }
 
+/// Private identifiers for this provider's hybrid KEM key encodings.
+pub(crate) const fn hybrid_kem_key_oid(
+    construction: HybridKemConstruction,
+) -> const_oid::ObjectIdentifier {
+    match construction {
+        HybridKemConstruction::MlKem768P256 => {
+            const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.1")
+        }
+        HybridKemConstruction::MlKem768X25519 => {
+            const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.2")
+        }
+        HybridKemConstruction::MlKem1024P384 => {
+            const_oid::ObjectIdentifier::new_unwrap("1.3.6.1.4.1.41482.10.3")
+        }
+    }
+}
+
 pub(crate) fn hybrid_kem_public_key_info(
     construction: HybridKemConstruction,
     public_key: &[u8],
 ) -> Option<Vec<u8>> {
-    if public_key.len() != construction.public_key_length() {
-        return None;
-    }
-    let suffix = match construction {
-        HybridKemConstruction::MlKem768P256 => 1,
-        HybridKemConstruction::MlKem768X25519 => 2,
-        HybridKemConstruction::MlKem1024P384 => 3,
-    };
-    // 1.3.6.1.4.1.41482.10.{1,2,3}; parameters are absent.
-    let algorithm = der_tlv(
-        0x30,
-        &[
-            0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0x82, 0xc4, 0x0a, 0x0a, suffix,
-        ],
-    );
-    let mut info = algorithm;
-    let mut subject_public_key = vec![0];
-    subject_public_key.extend_from_slice(public_key);
-    info.extend(der_tlv(0x03, &subject_public_key));
-    Some(der_tlv(0x30, &info))
+    software_key_core::hybrid_kem::hybrid_kem_public_key_info(
+        construction,
+        hybrid_kem_key_oid(construction),
+        public_key,
+    )
+    .ok()
 }
 
 pub(crate) fn is_certificate_attribute(attribute_type: CK_ATTRIBUTE_TYPE) -> bool {

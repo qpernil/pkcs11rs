@@ -74,7 +74,8 @@ accept exactly one of those private attributes and reject any other length.
 Software token persistence uses PKCS #8 with absent parameters and private
 OIDs `1.3.6.1.4.1.41482.10.1`, `.10.2`, and `.10.3` in construction order.
 `CKA_PUBLIC_KEY_INFO` uses the corresponding OID and the raw combined public
-key in the BIT STRING.
+key in the BIT STRING. The provider supplies these identifiers to
+`software-key-core` for PKCS #8 and SubjectPublicKeyInfo encoding.
 
 ## Backend availability
 
