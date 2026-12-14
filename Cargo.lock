@@ -1662,7 +1662,6 @@ dependencies = [
  "getrandom 0.4.4",
  "hidapi",
  "minicbor",
- "ml-dsa",
  "num-bigint-dig",
  "objc2",
  "objc2-crypto-token-kit",

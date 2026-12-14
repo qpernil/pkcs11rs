@@ -560,7 +560,7 @@ pub(crate) fn sign_init(
         mac_length: None,
         gmac: None,
         pss: None,
-        ml_dsa: None,
+        pqc_parameters: None,
         piv_pin_policy: None,
         buffer: Vec::new(),
     });

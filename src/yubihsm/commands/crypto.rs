@@ -32,7 +32,7 @@ impl Command {
     pub(crate) fn sign_composite_ml_dsa(
         key_id: u16,
         suite: crate::CompositeMlDsaConstruction,
-        parameters: &crate::MlDsaSignatureParameters,
+        parameters: &crate::PqcSignatureParameters,
         digest: &[u8],
     ) -> Result<Self, Error> {
         let mut parameters = parameters.clone();
@@ -50,7 +50,7 @@ impl Command {
 
     pub(crate) fn sign_ml_dsa(
         key_id: u16,
-        parameters: &crate::MlDsaSignatureParameters,
+        parameters: &crate::PqcSignatureParameters,
         message: &[u8],
     ) -> Result<Self, Error> {
         use crate::*;

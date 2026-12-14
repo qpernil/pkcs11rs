@@ -727,14 +727,14 @@ pub(crate) struct SignatureOperation {
     pub(crate) mac_length: Option<usize>,
     pub(crate) gmac: Option<GcmParameters>,
     pub(crate) pss: Option<(u8, u16, CK_MECHANISM_TYPE)>,
-    pub(crate) ml_dsa: Option<MlDsaSignatureParameters>,
+    pub(crate) pqc_parameters: Option<PqcSignatureParameters>,
     pub(crate) piv_pin_policy: Option<u8>,
     pub(crate) buffer: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct MlDsaSignatureParameters {
-    pub(crate) prehash: Option<software_key_core::post_quantum::MlDsaPrehash>,
+pub(crate) struct PqcSignatureParameters {
+    pub(crate) prehash: Option<software_key_core::post_quantum::SignaturePrehash>,
     pub(crate) hedge_variant: CK_HEDGE_TYPE,
     pub(crate) context: Vec<u8>,
 }

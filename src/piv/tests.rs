@@ -355,7 +355,7 @@ fn ml_dsa_signing_encodes_context_and_hedging_options() {
         &encode_tlv(0x7c, &encode_tlv(0x82, &[0x5a; 8]).unwrap()).unwrap(),
         STATUS_SUCCESS,
     )]);
-    let options = MlDsaSignatureParameters {
+    let options = PqcSignatureParameters {
         prehash: None,
         hedge_variant: CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE,
         context: b"context".to_vec(),

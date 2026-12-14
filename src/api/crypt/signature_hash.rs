@@ -1,12 +1,11 @@
-//! Streaming hashes for composite signature mechanisms. Device operations
-//! consume a digest (or RSA DigestInfo), never the original message.
+//! Streaming hashes for hashed signature mechanisms.
 use crate::*;
-use software_key_core::{digest::HashContext, post_quantum::MlDsaPrehashContext};
+use software_key_core::{digest::HashContext, post_quantum::SignaturePrehashContext};
 
 #[derive(Clone)]
 pub(crate) enum SignatureHashContext {
     Digest(HashContext),
-    MlDsa(MlDsaPrehashContext),
+    PqcPrehash(SignaturePrehashContext),
 }
 
 impl std::fmt::Debug for SignatureHashContext {
@@ -19,13 +18,13 @@ impl SignatureHashContext {
     pub(crate) fn update(&mut self, data: &[u8]) {
         match self {
             Self::Digest(hash) => hash.update(data),
-            Self::MlDsa(hash) => hash.update(data),
+            Self::PqcPrehash(hash) => hash.update(data),
         }
     }
     pub(crate) fn finalize(self) -> Vec<u8> {
         match self {
             Self::Digest(hash) => hash.finalize(),
-            Self::MlDsa(hash) => hash.finalize(),
+            Self::PqcPrehash(hash) => hash.finalize(),
         }
     }
 }
@@ -36,8 +35,8 @@ pub(super) fn context(mechanism: CK_MECHANISM_TYPE) -> Option<SignatureHashConte
             suite.prehash(),
         )));
     }
-    if let Some(hash) = ml_dsa_module_prehash(mechanism) {
-        return Some(SignatureHashContext::MlDsa(hash.context()));
+    if let Some(hash) = super::pqc_signature::module_prehash(mechanism) {
+        return Some(SignatureHashContext::PqcPrehash(hash.context()));
     }
     piv_hash_mechanism(mechanism).map(|hash| SignatureHashContext::Digest(HashContext::new(hash)))
 }
@@ -48,7 +47,7 @@ pub(super) fn input_length(
     mut mechanism: CK_MECHANISM_TYPE,
     message_length: usize,
 ) -> Result<(CK_MECHANISM_TYPE, usize), Error> {
-    if let Some(hash) = ml_dsa_module_prehash(mechanism) {
+    if let Some(hash) = super::pqc_signature::module_prehash(mechanism) {
         return Ok((mechanism, hash.digest_length()));
     }
     if let Some(hash) = piv_hash_mechanism(mechanism) {

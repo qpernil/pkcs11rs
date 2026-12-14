@@ -1,7 +1,6 @@
 use super::sign::{
     aes_cmac_length, aes_gmac_parameters, hmac_key_type_and_length, hmac_output_length,
-    ml_dsa_parameters, software_aes_cmac, software_aes_gmac, software_hmac, yubihsm_aes_cmac,
-    yubihsm_aes_gmac,
+    software_aes_cmac, software_aes_gmac, software_hmac, yubihsm_aes_cmac, yubihsm_aes_gmac,
 };
 use crate::backed_object::projected_public_key_material;
 use crate::*;
@@ -60,8 +59,8 @@ pub(crate) fn verify_init(
         };
         let hmac_length = hmac_output_length(mechanism)?;
         let mac_length = hmac_length.or(aes_mac_length);
-        let ml_dsa = ml_dsa_parameters(mechanism, true)?;
-        let pss = if mac_length.is_some() || ml_dsa.is_some() {
+        let pqc_parameters = super::pqc_signature::parameters(mechanism, true)?;
+        let pss = if mac_length.is_some() || pqc_parameters.is_some() {
             None
         } else if piv_is_pss_mechanism(mechanism.mechanism) {
             Some(super::shared::parse_rsa_pss_parameters(mechanism)?)
@@ -195,7 +194,7 @@ pub(crate) fn verify_init(
             mac_length,
             gmac,
             pss,
-            ml_dsa,
+            pqc_parameters,
             piv_pin_policy: None,
             buffer: Vec::new(),
         });
@@ -367,7 +366,7 @@ fn verify_with_mode(
                 public_key,
             }) => {
                 let parameters = operation
-                    .ml_dsa
+                    .pqc_parameters
                     .as_ref()
                     .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
                 software_key_core::composite_ml_dsa::verify_prehashed(
@@ -382,11 +381,11 @@ fn verify_with_mode(
             KeyMaterial::Public(PublicKeyMaterial::MlDsa {
                 parameter_set,
                 public_key,
-            }) if operation.ml_dsa.is_some() => ml_dsa_verify(
+            }) if operation.pqc_parameters.is_some() => ml_dsa_verify(
                 *parameter_set,
                 public_key,
                 operation
-                    .ml_dsa
+                    .pqc_parameters
                     .as_ref()
                     .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
                 data,
@@ -428,7 +427,7 @@ fn verify_with_mode(
 fn ml_dsa_verify(
     parameter_set: CK_ML_DSA_PARAMETER_SET_TYPE,
     public_key: &[u8],
-    parameters: &MlDsaSignatureParameters,
+    parameters: &PqcSignatureParameters,
     data: &[u8],
     signature: &[u8],
 ) -> Result<(), Error> {

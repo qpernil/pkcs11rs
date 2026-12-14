@@ -6,7 +6,7 @@ use crate::{
     CKR_DATA_INVALID, CKR_DATA_LEN_RANGE, CKR_DEVICE_ERROR, CKR_ENCRYPTED_DATA_LEN_RANGE,
     CKR_FUNCTION_NOT_SUPPORTED, CKR_FUNCTION_REJECTED, CKR_KEY_SIZE_RANGE,
     CKR_KEY_TYPE_INCONSISTENT, CKR_MECHANISM_PARAM_INVALID, CKR_PIN_INCORRECT, CKR_PIN_LEN_RANGE,
-    CKR_PIN_LOCKED, CKR_USER_NOT_LOGGED_IN, CommandApdu, Connector, MlDsaSignatureParameters,
+    CKR_PIN_LOCKED, CKR_USER_NOT_LOGGED_IN, CommandApdu, Connector, PqcSignatureParameters,
     ResponseApdu, error::Error,
 };
 use flate2::{Compression, read::GzDecoder, read::ZlibDecoder, write::GzEncoder};
@@ -1269,7 +1269,7 @@ impl Client {
         slot: Slot,
         algorithm: Algorithm,
         input: &[u8],
-        ml_dsa: Option<&MlDsaSignatureParameters>,
+        ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {
         if let Some(length) = algorithm.rsa_input_length() {
             if input.len() != length {

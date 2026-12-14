@@ -10200,7 +10200,7 @@ impl crate::BackendSession for PivSigningTestSession {
         algorithm: crate::piv::Algorithm,
         input: &[u8],
         _pin_policy: u8,
-        _ml_dsa: Option<&crate::MlDsaSignatureParameters>,
+        _ml_dsa: Option<&crate::PqcSignatureParameters>,
     ) -> Result<Vec<u8>, crate::error::Error> {
         assert_eq!(slot, crate::piv::Slot::Signature);
         assert_eq!(algorithm, crate::piv::Algorithm::Rsa1024);
@@ -10232,7 +10232,7 @@ impl crate::BackendSession for CompositeHardwareSigningSession {
         algorithm: crate::piv::Algorithm,
         input: &[u8],
         _pin_policy: u8,
-        _ml_dsa: Option<&crate::MlDsaSignatureParameters>,
+        _ml_dsa: Option<&crate::PqcSignatureParameters>,
     ) -> Result<Vec<u8>, crate::error::Error> {
         match algorithm {
             crate::piv::Algorithm::Rsa2048 => crate::rsa_private_operation(&self.rsa, input),

@@ -85,7 +85,6 @@ x509-cert = { version = "0.3.1", default-features = false, features = ["std"] }
 
 [dev-dependencies]
 ed25519-dalek = "3.0.0"
-ml-dsa = { version = "0.1.2", features = ["zeroize"] }
 p256 = { version = "0.14.0", default-features = false, features = ["ecdsa", "pkcs8", "precomputed-tables", "std"] }
 signature = "3.0.0"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }

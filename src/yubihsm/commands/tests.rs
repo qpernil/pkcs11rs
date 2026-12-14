@@ -161,7 +161,7 @@ fn all_sample_commands() -> Vec<Command> {
         Command::import_rsa_wrapped(1, 26, 33, b"object", &[0; 32]).unwrap(),
         Command::sign_ml_dsa(
             1,
-            &crate::MlDsaSignatureParameters {
+            &crate::PqcSignatureParameters {
                 prehash: None,
                 hedge_variant: crate::CKH_DETERMINISTIC_REQUIRED as crate::CK_HEDGE_TYPE,
                 context: b"context".to_vec(),
@@ -172,7 +172,7 @@ fn all_sample_commands() -> Vec<Command> {
         Command::sign_composite_ml_dsa(
             1,
             crate::CompositeMlDsaConstruction::MlDsa44P256,
-            &crate::MlDsaSignatureParameters {
+            &crate::PqcSignatureParameters {
                 prehash: None,
                 hedge_variant: crate::CKH_DETERMINISTIC_REQUIRED as _,
                 context: b"context".to_vec(),
@@ -307,7 +307,7 @@ fn optional_fields_use_the_canonical_wire_layout() {
 fn crypto_commands_match_wire_vectors() {
     let ml_dsa = Command::sign_ml_dsa(
         0x1234,
-        &crate::MlDsaSignatureParameters {
+        &crate::PqcSignatureParameters {
             prehash: None,
             hedge_variant: crate::CKH_HEDGE_REQUIRED as crate::CK_HEDGE_TYPE,
             context: vec![0xaa, 0xbb],

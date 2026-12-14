@@ -8,7 +8,7 @@ use super::{
 };
 pub(crate) use crate::software_key_ops::software_aes_cmac;
 use crate::*;
-use software_key_core::post_quantum::{MlDsaError, MlDsaRandomization};
+use software_key_core::post_quantum::MlDsaError;
 
 const AES_CMAC_LENGTH: usize = 16;
 
@@ -109,7 +109,7 @@ fn software_sign(
     key: &SoftwarePrivateKeyMaterial,
     mechanism: CK_MECHANISM_TYPE,
     pss: Option<(u8, u16, CK_MECHANISM_TYPE)>,
-    ml_dsa: Option<&MlDsaSignatureParameters>,
+    pqc_parameters: Option<&PqcSignatureParameters>,
     data: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let digest = || {
@@ -123,14 +123,8 @@ fn software_sign(
             if composite_ml_dsa_mechanism(mechanism) != Some(key.construction()) {
                 return Err(CKR_KEY_TYPE_INCONSISTENT.into());
             }
-            let parameters = ml_dsa.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
-            let mode = match parameters.hedge_variant {
-                x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => {
-                    MlDsaRandomization::Deterministic
-                }
-                x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => MlDsaRandomization::Randomized,
-                _ => MlDsaRandomization::HedgePreferred,
-            };
+            let parameters = pqc_parameters.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            let mode = parameters.randomization();
             key.sign_prehashed(data, &parameters.context, mode)
                 .map_err(composite_ml_dsa_error)
         }
@@ -186,7 +180,7 @@ fn software_sign(
         }
         SoftwarePrivateKeyMaterial::Montgomery(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::Signing(key) if matches!(key.key_kind(), KeyKind::MlDsa(_)) => {
-            shared_ml_dsa_sign(key, ml_dsa, data)
+            shared_ml_dsa_sign(key, pqc_parameters, data)
         }
         SoftwarePrivateKeyMaterial::Signing(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::MlKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
@@ -209,7 +203,7 @@ fn shared_signing_error(error: software_key_core::software_signing::SoftwareSign
 
 fn shared_ml_dsa_sign(
     key: &SoftwareSigningKey,
-    parameters: Option<&MlDsaSignatureParameters>,
+    parameters: Option<&PqcSignatureParameters>,
     data: &[u8],
 ) -> Result<Vec<u8>, Error> {
     let key = match key {
@@ -220,13 +214,7 @@ fn shared_ml_dsa_sign(
     if parameters.prehash.is_some() {
         return super::hash_ml_dsa::sign(key, parameters, data);
     }
-    let randomization = match parameters.hedge_variant {
-        x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => MlDsaRandomization::Deterministic,
-        x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => MlDsaRandomization::Randomized,
-        x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => MlDsaRandomization::HedgePreferred,
-        _ => return Err(CKR_MECHANISM_PARAM_INVALID.into()),
-    };
-    key.sign(data, &parameters.context, randomization)
+    key.sign(data, &parameters.context, parameters.randomization())
         .map_err(|error| match error {
             MlDsaError::RandomnessUnavailable => Error::from(CKR_RANDOM_NO_RNG),
             MlDsaError::InvalidContext => Error::from(CKR_MECHANISM_PARAM_INVALID),
@@ -237,98 +225,6 @@ fn shared_ml_dsa_sign(
             | MlDsaError::InvalidSignature
             | MlDsaError::SigningFailed => Error::from(CKR_FUNCTION_FAILED),
         })
-}
-
-#[cfg(test)]
-fn ml_dsa_sign_with_randomizer<P: ml_dsa::MlDsaParams>(
-    key: &ml_dsa::SigningKey<P>,
-    parameters: Option<&MlDsaSignatureParameters>,
-    data: &[u8],
-    randomized: impl FnOnce(&ml_dsa::ExpandedSigningKey<P>, &[u8], &[u8]) -> Result<Vec<u8>, Error>,
-) -> Result<Vec<u8>, Error> {
-    let parameters = parameters.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
-    let expanded = key.expanded_key();
-    let deterministic = || {
-        expanded
-            .sign_deterministic(data, &parameters.context)
-            .map(|signature| signature.encode().to_vec())
-            .map_err(|_| Error::from(CKR_FUNCTION_FAILED))
-    };
-    match parameters.hedge_variant {
-        x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => deterministic(),
-        x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => {
-            randomized(expanded, data, &parameters.context)
-        }
-        x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => {
-            randomized(expanded, data, &parameters.context).or_else(|_| deterministic())
-        }
-        _ => Err(CKR_MECHANISM_PARAM_INVALID.into()),
-    }
-}
-
-pub(super) fn ml_dsa_parameters(
-    mechanism: &CK_MECHANISM,
-    verifying: bool,
-) -> Result<Option<MlDsaSignatureParameters>, Error> {
-    if mechanism.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
-        || ml_dsa_module_prehash(mechanism.mechanism).is_some()
-    {
-        return super::hash_ml_dsa::parameters(mechanism, verifying).map(Some);
-    }
-    if mechanism.mechanism != CKM_ML_DSA as CK_MECHANISM_TYPE
-        && composite_ml_dsa_mechanism(mechanism.mechanism).is_none()
-    {
-        return Ok(None);
-    }
-    ml_dsa_context_parameters(mechanism, verifying).map(Some)
-}
-
-pub(super) fn ml_dsa_context_parameters(
-    mechanism: &CK_MECHANISM,
-    verifying: bool,
-) -> Result<MlDsaSignatureParameters, Error> {
-    if mechanism.pParameter.is_null() && mechanism.ulParameterLen == 0 {
-        return Ok(MlDsaSignatureParameters {
-            prehash: None,
-            hedge_variant: CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE,
-            context: Vec::new(),
-        });
-    }
-    if mechanism.pParameter.is_null()
-        || mechanism.ulParameterLen as usize != std::mem::size_of::<CK_SIGN_ADDITIONAL_CONTEXT>()
-    {
-        return Err(CKR_MECHANISM_PARAM_INVALID.into());
-    }
-    let parameters = unsafe {
-        _as_ref(mechanism.pParameter.cast::<CK_SIGN_ADDITIONAL_CONTEXT>())
-            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
-    };
-    if (!verifying
-        && !matches!(
-            parameters.hedgeVariant,
-            x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE
-                || x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE
-                || x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE
-        ))
-        || parameters.ulContextLen > 255
-        || (parameters.pContext.is_null() && parameters.ulContextLen != 0)
-    {
-        return Err(CKR_MECHANISM_PARAM_INVALID.into());
-    }
-    let context = unsafe {
-        from_raw_parts(parameters.pContext, parameters.ulContextLen as usize)
-            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
-            .to_vec()
-    };
-    Ok(MlDsaSignatureParameters {
-        prehash: None,
-        hedge_variant: if verifying {
-            CKH_HEDGE_PREFERRED as _
-        } else {
-            parameters.hedgeVariant
-        },
-        context,
-    })
 }
 
 pub(crate) use crate::key_mechanisms::hmac_key_type_and_length;
@@ -522,8 +418,8 @@ fn sign_init(
         };
         let hmac_length = hmac_output_length(mechanism)?;
         let mac_length = hmac_length.or(aes_mac_length);
-        let ml_dsa = ml_dsa_parameters(mechanism, false)?;
-        let pss = if mac_length.is_some() || ml_dsa.is_some() {
+        let pqc_parameters = super::pqc_signature::parameters(mechanism, false)?;
+        let pss = if mac_length.is_some() || pqc_parameters.is_some() {
             None
         } else if piv_is_pss_mechanism(mechanism.mechanism) {
             Some(super::shared::parse_rsa_pss_parameters(mechanism)?)
@@ -704,7 +600,7 @@ fn sign_init(
             mac_length,
             gmac,
             pss,
-            ml_dsa,
+            pqc_parameters,
             piv_pin_policy: match &object.material {
                 KeyMaterial::PivPrivate { pin_policy, .. } => Some(*pin_policy),
                 _ => None,
@@ -920,7 +816,7 @@ fn validate_signature_input_length(
 ) -> Result<(), Error> {
     let (mechanism, input_len) =
         super::signature_hash::input_length(operation.mechanism, input_len)?;
-    if let Some(hash) = operation.ml_dsa.as_ref().and_then(|p| p.prehash)
+    if let Some(hash) = operation.pqc_parameters.as_ref().and_then(|p| p.prehash)
         && input_len != hash.digest_length()
     {
         return Err(CKR_DATA_LEN_RANGE.into());
@@ -1049,7 +945,7 @@ fn sign(
                     key,
                     operation.mechanism,
                     operation.pss,
-                    operation.ml_dsa.as_ref(),
+                    operation.pqc_parameters.as_ref(),
                     data,
                 ),
                 KeyMaterial::SoftwareSecret(key) => {
@@ -1105,7 +1001,7 @@ fn sign(
                         *algorithm,
                         &input,
                         operation.piv_pin_policy.unwrap_or(0),
-                        operation.ml_dsa.as_ref(),
+                        operation.pqc_parameters.as_ref(),
                     )?;
                     match algorithm {
                         piv::Algorithm::EccP256 => piv_ecdsa_signature(&response, 32),
@@ -1175,16 +1071,16 @@ fn sign(
                             *id,
                             suite,
                             operation
-                                .ml_dsa
+                                .pqc_parameters
                                 .as_ref()
                                 .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
                             data,
                         )?
-                    } else if operation.ml_dsa.is_some() {
+                    } else if operation.pqc_parameters.is_some() {
                         YubiHsmCommand::sign_ml_dsa(
                             *id,
                             operation
-                                .ml_dsa
+                                .pqc_parameters
                                 .as_ref()
                                 .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
                             data,
@@ -1275,7 +1171,6 @@ session_unsupported_stub!(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use signature::Keypair;
 
     const MESSAGE: &[u8] = b"software-assisted hardware signature";
     const KEY_ID: u16 = 0x1234;
@@ -1360,57 +1255,5 @@ mod tests {
             assert_eq!(&command.data()[..2], &KEY_ID.to_be_bytes());
             assert_eq!(&command.data()[2..], digest(mechanism));
         }
-    }
-
-    #[test]
-    fn ml_dsa_hedge_required_reports_rng_failure_without_fallback() {
-        let key = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&ml_dsa::Seed::from([7; 32]));
-        let parameters = MlDsaSignatureParameters {
-            prehash: None,
-            hedge_variant: CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE,
-            context: b"required".to_vec(),
-        };
-
-        let error = ml_dsa_sign_with_randomizer(
-            &key,
-            Some(&parameters),
-            MESSAGE,
-            |_expanded, _data, _context| Err(CKR_RANDOM_NO_RNG.into()),
-        )
-        .unwrap_err();
-
-        assert_eq!(CK_RV::from(error), CKR_RANDOM_NO_RNG as CK_RV);
-    }
-
-    #[test]
-    fn ml_dsa_hedge_preferred_rng_failure_returns_valid_deterministic_signature() {
-        let key = ml_dsa::SigningKey::<ml_dsa::MlDsa44>::from_seed(&ml_dsa::Seed::from([7; 32]));
-        let parameters = MlDsaSignatureParameters {
-            prehash: None,
-            hedge_variant: CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE,
-            context: b"preferred".to_vec(),
-        };
-
-        let encoded = ml_dsa_sign_with_randomizer(
-            &key,
-            Some(&parameters),
-            MESSAGE,
-            |_expanded, _data, _context| Err(CKR_RANDOM_NO_RNG.into()),
-        )
-        .unwrap();
-        let signature = ml_dsa::Signature::<ml_dsa::MlDsa44>::try_from(encoded.as_slice()).unwrap();
-
-        assert!(
-            key.verifying_key()
-                .verify_with_context(MESSAGE, &parameters.context, &signature)
-        );
-        assert_eq!(
-            encoded,
-            key.expanded_key()
-                .sign_deterministic(MESSAGE, &parameters.context)
-                .unwrap()
-                .encode()
-                .to_vec()
-        );
     }
 }

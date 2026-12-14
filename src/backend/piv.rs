@@ -1711,7 +1711,7 @@ impl BackendSession for PivSession {
         algorithm: piv::Algorithm,
         input: &[u8],
         pin_policy: u8,
-        ml_dsa: Option<&MlDsaSignatureParameters>,
+        ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {
         let result = PivClient.sign(self.connector.as_ref(), slot, algorithm, input, ml_dsa);
         if piv_effective_pin_policy(slot, pin_policy) == 2 {

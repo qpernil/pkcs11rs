@@ -3,6 +3,7 @@ mod signature_hash;
 pub(crate) use signature_hash::SignatureHashContext;
 mod encrypt;
 mod hash_ml_dsa;
+mod pqc_signature;
 mod shared;
 mod sign;
 mod verify;

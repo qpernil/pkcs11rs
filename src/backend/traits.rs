@@ -975,7 +975,7 @@ pub(crate) trait BackendSession {
         _algorithm: piv::Algorithm,
         _input: &[u8],
         _pin_policy: u8,
-        _ml_dsa: Option<&MlDsaSignatureParameters>,
+        _ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {
         Err(CKR_FUNCTION_NOT_SUPPORTED.into())
     }
