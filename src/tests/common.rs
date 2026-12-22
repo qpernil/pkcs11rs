@@ -341,7 +341,7 @@ fn advertised_mechanisms(slot_id: CK_SLOT_ID) -> Vec<(CK_MECHANISM_TYPE, CK_MECH
     types
         .into_iter()
         .map(|mechanism_type| {
-            let mut info = unsafe { std::mem::zeroed::<CK_MECHANISM_INFO>() };
+            let mut info = CK_MECHANISM_INFO::default();
             assert_eq!(
                 crate::C_GetMechanismInfo(slot_id, mechanism_type, &mut info),
                 CKR_OK as CK_RV
@@ -542,7 +542,7 @@ fn unavailable_yubihsm_connector_is_an_empty_slot() {
     let connector =
         crate::HttpConnector::new("http://127.0.0.1:12345".to_owned(), "12345678").unwrap();
     let slot = crate::YubiHsmSlot::new(std::rc::Rc::new(connector), (0, 0, 0), Vec::new());
-    let mut info: CK_SLOT_INFO = unsafe { std::mem::zeroed() };
+    let mut info: CK_SLOT_INFO = Default::default();
 
     assert!(!crate::Slot::is_present(&slot));
     crate::Slot::get_slot_info(&slot, &mut info).unwrap();
@@ -1143,7 +1143,7 @@ fn yubihsm_platform_exports_provision_repair_and_unprovision_the_named_identity(
 #[test]
 fn yubihsm_connector_transport_identity_does_not_leak_into_token_name() {
     let slot = crate::yubihsm::tests::make_yubihsm_connector_named_test_slot();
-    let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+    let mut info: CK_TOKEN_INFO = Default::default();
     slot.get_token_info(&mut info).unwrap();
 
     assert_eq!(&info.label[..19], b"YubiHSM #16909060  ");
@@ -1761,7 +1761,7 @@ fn hsmauth_user_login_is_unsupported_without_consuming_retries() {
     );
     let (connector, session) = install_hsmauth_admin_slot();
 
-    let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
     assert_eq!(
         crate::api::C_GetTokenInfo(HSMAUTH_ADMIN_SLOT_ID, &mut token_info),
         CKR_OK as CK_RV
@@ -1967,7 +1967,7 @@ fn hsmauth_asymmetric_administration_uses_the_yubihsm_p256_derivation() {
         ),
         CKR_PIN_INCORRECT as CK_RV
     );
-    let mut info = unsafe { ::std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(session, &mut info),
         CKR_OK as CK_RV
@@ -2232,7 +2232,7 @@ fn hsmauth_credential_password_change_requires_a_credential_for_each_command() {
     drop(commands);
     connector.reject_next_management_command.set(true);
     assert_eq!(change(b"entry", b"replacement"), CKR_PIN_INCORRECT as CK_RV);
-    let mut info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(session, &mut info),
         CKR_OK as CK_RV
@@ -2264,7 +2264,7 @@ fn hsmauth_reset_clears_secure_channel_without_a_login() {
     );
     assert!(commands[0].data.is_empty());
     drop(commands);
-    let mut info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(session, &mut info),
         CKR_OK as CK_RV
@@ -2572,7 +2572,7 @@ fn hsmauth_admin_exports_report_blocked_management_authentication_without_replay
                 "{operation:?} status {status:04x}"
             );
             assert_eq!(output, [0xa5; 65]);
-            let mut info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+            let mut info = CK_SESSION_INFO::default();
             assert_eq!(
                 crate::api::C_GetSessionInfo(session, &mut info),
                 CKR_OK as CK_RV
@@ -3413,7 +3413,7 @@ fn yubihsm_session_info_uses_the_retained_backend_session_role() {
             .filter(|(command, _)| *command == crate::yubihsm::CommandCode::GetStorageInfo as u8)
             .count()
     };
-    let mut info = unsafe { ::std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(session, &mut info),
         CKR_OK as CK_RV
@@ -4830,7 +4830,7 @@ fn yubihsm_invalid_stored_metadata_keeps_token_visible_and_blocks_object_access(
         CKR_OK as CK_RV
     );
     assert!(slots[..count as usize].contains(&SLOT_ID));
-    let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+    let mut info: CK_TOKEN_INFO = Default::default();
     assert_eq!(
         crate::api::C_GetTokenInfo(SLOT_ID, &mut info),
         CKR_OK as CK_RV
@@ -11398,12 +11398,15 @@ fn assert_function_slots_present<T>(function_list: *const T, function_count: usi
     let first_function_offset = ::std::mem::offset_of!(CK_FUNCTION_LIST, C_Initialize);
     let pointer_size = ::std::mem::size_of::<*const ::std::os::raw::c_void>();
 
+    assert!(first_function_offset + function_count * pointer_size <= std::mem::size_of::<T>());
     for index in 0..function_count {
-        let slot = unsafe {
-            (function_list as *const u8).add(first_function_offset + index * pointer_size)
-                as *const *const ::std::os::raw::c_void
-        };
+        let slot = function_list
+            .cast::<u8>()
+            .wrapping_add(first_function_offset + index * pointer_size)
+            .cast::<*const std::ffi::c_void>();
         assert!(
+            // SAFETY: the size assertion bounds this aligned function pointer
+            // within the provider's initialized static function table.
             !unsafe { *slot }.is_null(),
             "function slot {index} should be present"
         );

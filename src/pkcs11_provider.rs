@@ -125,13 +125,13 @@ impl ProviderSession {
     /// Authorize only a selected source. Never resubmit a PIN to an already
     /// authorized token, and never cache it for later provider login.
     pub(crate) fn authorization_required(&self) -> Result<bool, Error> {
-        let mut session: CK_SESSION_INFO = unsafe { std::mem::zeroed() };
+        let mut session: CK_SESSION_INFO = Default::default();
         self.call(|| api::rust::get_session_info(self.handle, &mut session))?;
         if matches!(session.state, x if x == CKS_RO_USER_FUNCTIONS as CK_STATE || x == CKS_RW_USER_FUNCTIONS as CK_STATE)
         {
             return Ok(false);
         }
-        let mut token: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+        let mut token: CK_TOKEN_INFO = Default::default();
         self.call(|| api::rust::get_token_info(session.slotID, &mut token))?;
         Ok(token.flags & CKF_LOGIN_REQUIRED as CK_FLAGS != 0)
     }

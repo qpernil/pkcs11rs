@@ -4188,7 +4188,7 @@ mod discovery_tests {
                 .values()
                 .find_map(|slot| {
                     let slot = slot.lock().unwrap();
-                    let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+                    let mut info: CK_TOKEN_INFO = Default::default();
                     slot.slot.get_token_info(&mut info).unwrap();
                     info.label.starts_with(name.as_bytes()).then_some(info)
                 })

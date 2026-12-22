@@ -274,7 +274,7 @@ fn ccid_dynamic_scp03_login_uses_applet_pin_and_recovers_selected_provider() {
     assert_eq!(connector.send_apdu(&version()).unwrap().data, [5, 8, 0]);
     switch_away(&connector);
     // Reconcile lost applet PIN authorization without deleting the SCP selection.
-    let mut info = unsafe { std::mem::zeroed() };
+    let mut info = Default::default();
     assert_eq!(
         owner.call(|| api::C_GetSessionInfo(owner.handle, &mut info)),
         CKR_OK as CK_RV
@@ -373,7 +373,7 @@ fn ccid_dynamic_scp03_login_authenticates_each_target_applet() {
             CKR_OK as CK_RV,
             "{application:?}"
         );
-        let mut info = unsafe { std::mem::zeroed() };
+        let mut info = Default::default();
         assert_eq!(
             owner.call(|| api::C_GetSessionInfo(owner.handle, &mut info)),
             CKR_OK as CK_RV
@@ -510,7 +510,7 @@ fn ccid_dynamic_configured_scp_requires_login_for_pin_management() {
             CKR_OK as CK_RV
         );
         switch_away(&connector);
-        let mut info = unsafe { std::mem::zeroed() };
+        let mut info = Default::default();
         assert_eq!(
             owner.call(|| api::C_GetSessionInfo(owner.handle, &mut info)),
             CKR_OK as CK_RV
@@ -639,7 +639,7 @@ fn ccid_scp11_login_reports_missing_card_credential_on_factory_card() {
         assert_eq!(login(&owner, b"pkcs11:", b""), CKR_FUNCTION_FAILED as CK_RV);
         assert_eq!(diagnostic(&owner, false), "none");
         assert_eq!(diagnostic(&owner, true), "none");
-        let mut info = unsafe { std::mem::zeroed() };
+        let mut info = Default::default();
         assert_eq!(
             owner.call(|| api::C_GetSessionInfo(owner.handle, &mut info)),
             CKR_OK as CK_RV

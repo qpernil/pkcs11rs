@@ -3833,7 +3833,7 @@ fn yubihsm_token_pin_bounds_cover_split_and_packed_login_forms() {
         (2, 4, 1),
         vec![YUBIHSM_ALGO_RSA_2048],
     );
-    let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
     Slot::get_token_info(&slot, &mut token_info).unwrap();
     assert_eq!(token_info.ulMinPinLen, 0);
     assert_eq!(token_info.ulMaxPinLen, 215);
@@ -5496,7 +5496,7 @@ fn yubihsm_slot_uses_the_extended_part_number_as_model() {
     assert_eq!(slot.model(), "78CLUFX5000P");
     assert_eq!(slot.label(), "YubiHSM #16909060");
 
-    let mut info = unsafe { std::mem::zeroed::<crate::CK_TOKEN_INFO>() };
+    let mut info = crate::CK_TOKEN_INFO::default();
     Slot::get_token_info(&slot, &mut info).unwrap();
     assert_eq!(&info.model, b"78CLUFX5000P    ");
     assert_eq!(&info.label[..19], b"YubiHSM #16909060  ");

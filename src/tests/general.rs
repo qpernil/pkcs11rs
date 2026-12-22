@@ -77,8 +77,11 @@ pub fn all_pkcs11_2_40_function_list_entries_are_present() {
         crate::api::C_GetFunctionList(&mut function_list),
         CKR_OK as CK_RV
     );
-    assert_eq!(unsafe { (*function_list).version.major }, 2);
-    assert_eq!(unsafe { (*function_list).version.minor }, 40);
+    assert!(!function_list.is_null());
+    // SAFETY: the successful query above returns a static table of the checked version.
+    let list = unsafe { &*function_list };
+    assert_eq!(list.version.major, 2);
+    assert_eq!(list.version.minor, 40);
     assert_function_slots_present(function_list, PKCS11_2_40_FUNCTION_COUNT);
 }
 
@@ -110,6 +113,7 @@ pub fn all_supported_interfaces_are_discoverable() {
     let versions: Vec<(u8, u8)> = interfaces
         .iter()
         .map(|interface| {
+            // SAFETY: Every checked static table begins with a repr(C) CK_VERSION field.
             let version = unsafe { &*(interface.pFunctionList as *const CK_VERSION) };
             (version.major, version.minor)
         })
@@ -117,10 +121,13 @@ pub fn all_supported_interfaces_are_discoverable() {
     assert_eq!(versions, [(2, 40), (3, 0), (3, 1), (3, 2)]);
 
     let function_list = interfaces[3].pFunctionList as CK_FUNCTION_LIST_3_2_PTR;
-    assert_eq!(unsafe { (*function_list).version.major }, 3);
-    assert_eq!(unsafe { (*function_list).version.minor }, 2);
-    assert!(unsafe { (*function_list).C_GetInterface.is_some() });
-    assert!(unsafe { (*function_list).C_EncapsulateKey.is_some() });
+    assert!(!function_list.is_null());
+    // SAFETY: the successful query above returns a static table of the checked version.
+    let list = unsafe { &*function_list };
+    assert_eq!(list.version.major, 3);
+    assert_eq!(list.version.minor, 2);
+    assert!(list.C_GetInterface.is_some());
+    assert!(list.C_EncapsulateKey.is_some());
     assert_function_slots_present(
         function_list,
         PKCS11_2_40_FUNCTION_COUNT + PKCS11_3_0_FUNCTION_COUNT + PKCS11_3_2_FUNCTION_COUNT,
@@ -277,7 +284,7 @@ fn known_software_slot_works_after_reinitialize_without_enumeration() {
     let slot = slots
         .into_iter()
         .find(|slot| {
-            let mut info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+            let mut info = CK_SLOT_INFO::default();
             crate::api::C_GetSlotInfo(*slot, &mut info) == CKR_OK as CK_RV
                 && String::from_utf8_lossy(&info.slotDescription).contains("slot-lookup-regression")
         })
@@ -307,7 +314,7 @@ fn known_software_slot_works_after_reinitialize_without_enumeration() {
             );
             assert_eq!(crate::api::C_CloseSession(session), CKR_OK as CK_RV);
         } else {
-            let mut info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+            let mut info = CK_SLOT_INFO::default();
             assert_eq!(crate::api::C_GetSlotInfo(slot, &mut info), CKR_OK as CK_RV);
         }
         assert_eq!(
@@ -1063,7 +1070,7 @@ fn switching_logged_in_ccid_slots_keeps_sessions_but_makes_the_old_slot_public()
         CKR_OK as CK_RV
     );
 
-    let mut first_info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut first_info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(first_session, &mut first_info),
         CKR_OK as CK_RV
@@ -1080,7 +1087,7 @@ fn switching_logged_in_ccid_slots_keeps_sessions_but_makes_the_old_slot_public()
         CKR_OK as CK_RV
     );
 
-    let mut second_info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut second_info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(first_session, &mut first_info),
         CKR_OK as CK_RV
@@ -1253,7 +1260,7 @@ fn openpgp_slot_info_reports_application_version_and_serial() {
     slot.version = (3, 4);
     slot.serial = String::from("12345678");
 
-    let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+    let mut slot_info = CK_SLOT_INFO::default();
     assert!(crate::Slot::get_slot_info(&slot, &mut slot_info).is_ok());
     assert_eq!(
         (
@@ -1281,7 +1288,7 @@ fn openpgp_token_pin_bounds_cover_user_and_admin_passwords() {
     slot.admin_pin_min = 8;
     slot.admin_pin_max = 64;
 
-    let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
     crate::Slot::get_token_info(&slot, &mut token_info).unwrap();
     assert_eq!(token_info.ulMinPinLen, 6);
     assert_eq!(token_info.ulMaxPinLen, 64);
@@ -1334,7 +1341,7 @@ fn openpgp_slot_uses_shared_firmware_before_metadata_is_loaded() {
         ));
     let slot = crate::OpenPgpSlot::new(connector, aid);
 
-    let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+    let mut slot_info = CK_SLOT_INFO::default();
     assert!(crate::Slot::get_slot_info(&slot, &mut slot_info).is_ok());
     assert_eq!(
         (
@@ -1847,7 +1854,7 @@ fn piv_slot_uses_shared_metadata_before_piv_metadata_is_loaded() {
     let slot = crate::PivSlot::new_with_device(connector, aid, device);
 
     assert_eq!(crate::Slot::serial(&slot), "12345678");
-    let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+    let mut slot_info = CK_SLOT_INFO::default();
     assert!(crate::Slot::get_slot_info(&slot, &mut slot_info).is_ok());
     assert_eq!(
         (
@@ -1857,7 +1864,7 @@ fn piv_slot_uses_shared_metadata_before_piv_metadata_is_loaded() {
         (5, 70)
     );
 
-    let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
     crate::Slot::get_token_info(&slot, &mut token_info).unwrap();
     assert_eq!(token_info.ulMinPinLen, 6);
     assert_eq!(token_info.ulMaxPinLen, 64);
@@ -1906,7 +1913,7 @@ fn issuer_sd_token_uses_device_model_and_applet_label() {
         std::rc::Rc::new(crate::PcscAppletConnector::new(base, &aid, None, reader));
     let mut slot = crate::IssuerSecurityDomainSlot::new_with_device(connector, aid, device);
 
-    let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
     assert!(crate::Slot::get_token_info(&slot, &mut token_info).is_ok());
     assert_eq!(&token_info.model, b"Selectable conne");
     assert_eq!(&token_info.label[..21], b"Issuer SD #SELECT0001");
@@ -2166,7 +2173,7 @@ pub fn missing_scp_session_invalidates_pkcs11_login_state() {
     }
     crate::register_session_slot(TEST_SESSION_HANDLE, TEST_SLOT_ID).unwrap();
 
-    let mut info = unsafe { ::std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(TEST_SESSION_HANDLE, &mut info),
         CKR_OK as CK_RV
@@ -2700,7 +2707,7 @@ pub fn login_is_shared_and_logout_invalidates_private_session_objects() {
         ),
         CKR_OK as CK_RV
     );
-    let mut opened_after_login_info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut opened_after_login_info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(opened_after_login, &mut opened_after_login_info),
         CKR_OK as CK_RV
@@ -2877,7 +2884,7 @@ fn every_non_ccid_slot_kind_starts_with_public_ro_and_rw_sessions() {
                 CKR_OK as CK_RV,
                 "failed to open {kind} session"
             );
-            let mut info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+            let mut info = CK_SESSION_INFO::default();
             assert_eq!(
                 crate::api::C_GetSessionInfo(session, &mut info),
                 CKR_OK as CK_RV,
@@ -2941,7 +2948,7 @@ pub fn token_authentication_survives_initiating_session_and_logs_out_on_last_clo
         TEST_SLOT_LOGOUT_COUNT.load(std::sync::atomic::Ordering::SeqCst),
         0
     );
-    let mut info = unsafe { ::std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(second_session, &mut info),
         CKR_OK as CK_RV
@@ -3049,7 +3056,7 @@ pub fn token_info_reports_current_session_counts() {
         CKR_OK as CK_RV
     );
 
-    let mut info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut info = CK_TOKEN_INFO::default();
     assert_eq!(
         crate::api::C_GetTokenInfo(TEST_SLOT_ID, &mut info),
         CKR_OK as CK_RV
@@ -3325,10 +3332,10 @@ pub fn token_and_mechanism_queries_require_a_present_token() {
     );
     install_test_slot_with_backend(TEST_SLOT_ID, Box::new(test_slot(false)));
 
-    let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
-    let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+    let mut token_info = CK_TOKEN_INFO::default();
+    let mut slot_info = CK_SLOT_INFO::default();
     let mut count = 0;
-    let mut mechanism_info = unsafe { ::std::mem::zeroed::<CK_MECHANISM_INFO>() };
+    let mut mechanism_info = CK_MECHANISM_INFO::default();
     assert_eq!(
         crate::api::C_GetSlotInfo(TEST_SLOT_ID, &mut slot_info),
         CKR_OK as CK_RV
@@ -3694,7 +3701,7 @@ pub fn so_login_enforces_session_rules_and_initializes_user_pin() {
         CKR_USER_ANOTHER_ALREADY_LOGGED_IN as CK_RV
     );
 
-    let mut info = unsafe { ::std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(read_write_session, &mut info),
         CKR_OK as CK_RV

@@ -1662,7 +1662,7 @@ fn abi_test_slots_are_hardware_free_and_reach_backend_sessions() {
     );
 
     for slot_id in &slots {
-        let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+        let mut slot_info = CK_SLOT_INFO::default();
         assert_eq!(
             crate::api::C_GetSlotInfo(*slot_id, &mut slot_info),
             CKR_OK as CK_RV
@@ -1704,7 +1704,7 @@ fn abi_test_slots_are_hardware_free_and_reach_backend_sessions() {
             b"SCP11001".as_slice(),
         ),
     ] {
-        let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot_id, &mut token_info),
             CKR_OK as CK_RV
@@ -1720,7 +1720,7 @@ fn abi_test_slots_are_hardware_free_and_reach_backend_sessions() {
         (crate::ABI_TEST_YUBIHSM_SLOT_ID, b"ABI YubiHSM".as_slice()),
         (crate::ABI_TEST_SCP11_SLOT_ID, b"ABI SCP11".as_slice()),
     ] {
-        let mut token_info = unsafe { ::std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot_id, &mut token_info),
             CKR_OK as CK_RV

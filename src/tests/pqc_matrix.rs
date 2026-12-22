@@ -707,7 +707,7 @@ fn run_matrix(backend: Backend) {
                     let label = format!("YubiHSM #{serial}");
                     if std::env::var("PKCS11RS_PQC_AUTH_URI").is_ok() {
                         for &id in &slots {
-                            let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+                            let mut info: CK_TOKEN_INFO = Default::default();
                             assert_eq!(crate::api::C_GetTokenInfo(id, &mut info), CKR_OK as CK_RV);
                             if String::from_utf8_lossy(&info.label).trim() == "Secure Enclave" {
                                 let mut source = 0;
@@ -733,7 +733,7 @@ fn run_matrix(backend: Backend) {
                     let selected: Vec<_> = slots
                         .into_iter()
                         .filter(|&id| {
-                            let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+                            let mut info: CK_TOKEN_INFO = Default::default();
                             assert_eq!(crate::api::C_GetTokenInfo(id, &mut info), CKR_OK as CK_RV);
                             String::from_utf8_lossy(&info.label).trim() == label
                         })

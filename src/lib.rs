@@ -834,6 +834,25 @@ pub mod pkcs11 {
 }
 use pkcs11::*;
 
+// These pointer-free bindgen records accept an all-zero default.
+macro_rules! default_info {
+    ($($ty:ty),+) => { $(
+        impl Default for $ty {
+            fn default() -> Self {
+                // SAFETY: the listed records contain only integers, byte
+                // arrays and CK_VERSION pairs. All permit the zero bit pattern.
+                unsafe { std::mem::zeroed() }
+            }
+        }
+    )+ };
+}
+default_info!(
+    CK_SLOT_INFO,
+    CK_TOKEN_INFO,
+    CK_SESSION_INFO,
+    CK_MECHANISM_INFO
+);
+
 #[cfg(test)]
 mod test;
 
@@ -1072,12 +1091,15 @@ fn valid_raw_slice_length<T>(len: usize) -> bool {
 ///
 /// # Safety
 ///
-/// `ptr` must be properly aligned and point to an initialized `T` that remains
+/// Null and misaligned pointers are rejected without dereferencing them.
+/// Otherwise `ptr` must point to an initialized `T` that remains
 /// valid and is not mutated for the returned reference's complete lifetime.
 unsafe fn _as_ref<'a, T>(ptr: *const T) -> Result<&'a T, Error> {
     if ptr.is_null() || !ptr.is_aligned() {
         return Err(CKR_ARGUMENTS_BAD.into());
     }
+    // SAFETY: The checks above exclude null and misaligned pointers. The caller supplies the
+    // documented lifetime and access rights.
     unsafe { ptr.as_ref() }.ok_or(CKR_ARGUMENTS_BAD.into())
 }
 
@@ -1085,13 +1107,16 @@ unsafe fn _as_ref<'a, T>(ptr: *const T) -> Result<&'a T, Error> {
 ///
 /// # Safety
 ///
-/// `ptr` must be properly aligned and point to an initialized `T` that remains
+/// Null and misaligned pointers are rejected without dereferencing them.
+/// Otherwise `ptr` must point to an initialized `T` that remains
 /// valid and is exclusively accessible for the returned reference's complete
 /// lifetime.
 unsafe fn as_mut<'a, T>(ptr: *mut T) -> Result<&'a mut T, Error> {
     if ptr.is_null() || !ptr.is_aligned() {
         return Err(CKR_ARGUMENTS_BAD.into());
     }
+    // SAFETY: The checks above exclude null and misaligned pointers. The caller supplies the
+    // documented lifetime and access rights.
     unsafe { ptr.as_mut() }.ok_or(CKR_ARGUMENTS_BAD.into())
 }
 
@@ -1099,7 +1124,8 @@ unsafe fn as_mut<'a, T>(ptr: *mut T) -> Result<&'a mut T, Error> {
 ///
 /// # Safety
 ///
-/// For a nonzero `len`, `ptr` must be aligned and point to `len` initialized,
+/// Empty ranges are accepted. Null, misaligned and oversized nonempty ranges
+/// are rejected before access. Otherwise `ptr` must point to `len` initialized,
 /// contiguous `T` values whose total size does not exceed `isize::MAX`. The
 /// memory must remain valid and must not be mutated for the returned slice's
 /// complete lifetime.
@@ -1109,6 +1135,8 @@ unsafe fn from_raw_parts<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], Er
     } else if ptr.is_null() || !ptr.is_aligned() || !valid_raw_slice_length::<T>(len) {
         Err(CKR_ARGUMENTS_BAD.into())
     } else {
+        // SAFETY: The checks above establish alignment and bounds. The caller supplies the
+        // documented lifetime and access rights.
         Ok(unsafe { slice::from_raw_parts(ptr, len) })
     }
 }
@@ -1117,7 +1145,8 @@ unsafe fn from_raw_parts<'a, T>(ptr: *const T, len: usize) -> Result<&'a [T], Er
 ///
 /// # Safety
 ///
-/// For a nonzero `len`, `ptr` must be aligned and point to `len` initialized,
+/// Empty ranges are accepted. Null, misaligned and oversized nonempty ranges
+/// are rejected before access. Otherwise `ptr` must point to `len` initialized,
 /// contiguous `T` values whose total size does not exceed `isize::MAX`. The
 /// memory must remain valid and be exclusively accessible for the returned
 /// slice's complete lifetime.
@@ -1127,6 +1156,8 @@ unsafe fn _from_raw_parts_mut<'a, T>(ptr: *mut T, len: usize) -> Result<&'a mut 
     } else if ptr.is_null() || !ptr.is_aligned() || !valid_raw_slice_length::<T>(len) {
         Err(CKR_ARGUMENTS_BAD.into())
     } else {
+        // SAFETY: The checks above establish alignment and bounds. The caller supplies the
+        // documented lifetime and access rights.
         Ok(unsafe { slice::from_raw_parts_mut(ptr, len) })
     }
 }
@@ -1147,6 +1178,7 @@ mod ffi_boundary_tests {
     fn oversized_raw_slice_is_rejected() {
         let pointer = std::ptr::NonNull::<u16>::dangling().as_ptr();
         let oversized = isize::MAX as usize / std::mem::size_of::<u16>() + 1;
+        // SAFETY: The isize bound rejects this length before forming a slice from the sentinel.
         let error = unsafe { from_raw_parts(pointer, oversized) }.unwrap_err();
         let rv: CK_RV = error.into();
         assert_eq!(rv, CKR_ARGUMENTS_BAD as CK_RV);
@@ -1155,20 +1187,26 @@ mod ffi_boundary_tests {
     #[test]
     fn misaligned_raw_pointers_are_rejected_before_dereference() {
         let mut storage = [0u16; 2];
-        let pointer = unsafe { storage.as_mut_ptr().cast::<u8>().add(1).cast::<u16>() };
+        let pointer = storage
+            .as_mut_ptr()
+            .cast::<u8>()
+            .wrapping_add(1)
+            .cast::<u16>();
         assert!(!pointer.is_aligned());
 
-        let shared_error = unsafe { _as_ref(pointer.cast_const()) }.unwrap_err();
-        assert_eq!(CK_RV::from(shared_error), CKR_ARGUMENTS_BAD as CK_RV);
-
-        let mutable_error = unsafe { as_mut(pointer) }.unwrap_err();
-        assert_eq!(CK_RV::from(mutable_error), CKR_ARGUMENTS_BAD as CK_RV);
-
-        let slice_error = unsafe { from_raw_parts(pointer.cast_const(), 1) }.unwrap_err();
-        assert_eq!(CK_RV::from(slice_error), CKR_ARGUMENTS_BAD as CK_RV);
-
-        let mutable_slice_error = unsafe { _from_raw_parts_mut(pointer, 1) }.unwrap_err();
-        assert_eq!(CK_RV::from(mutable_slice_error), CKR_ARGUMENTS_BAD as CK_RV);
+        // SAFETY: all four checked conversions reject misalignment before
+        // forming a reference. Each result is consumed before the next call.
+        let errors = unsafe {
+            [
+                _as_ref(pointer.cast_const()).unwrap_err(),
+                as_mut(pointer).unwrap_err(),
+                from_raw_parts(pointer.cast_const(), 1).unwrap_err(),
+                _from_raw_parts_mut(pointer, 1).unwrap_err(),
+            ]
+        };
+        for error in errors {
+            assert_eq!(CK_RV::from(error), CKR_ARGUMENTS_BAD as CK_RV);
+        }
     }
 }
 

@@ -531,7 +531,7 @@ mod hardware_provisioning {
                 let description = String::from_utf8_lossy(&info.slotDescription)
                     .trim_end()
                     .to_owned();
-                let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+                let mut token_info = CK_TOKEN_INFO::default();
                 assert_eq!(
                     crate::api::C_GetTokenInfo(slot_id, &mut token_info),
                     CKR_OK as CK_RV
@@ -3661,7 +3661,7 @@ mod fido2_hardware {
             if !slot.name().contains("HID") {
                 return Err(CKR_TOKEN_NOT_RECOGNIZED.into());
             }
-            let mut slot_info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+            let mut slot_info = CK_SLOT_INFO::default();
             slot.get_slot_info(&mut slot_info)?;
             let description = String::from_utf8_lossy(&slot_info.slotDescription)
                 .trim_end()
@@ -3672,7 +3672,7 @@ mod fido2_hardware {
                 slot_info.firmwareVersion.major,
                 slot_info.firmwareVersion.minor
             );
-            let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+            let mut token_info = CK_TOKEN_INFO::default();
             slot.get_token_info(&mut token_info)?;
             let label = String::from_utf8_lossy(&token_info.label)
                 .trim_end()
@@ -4760,7 +4760,7 @@ mod fido2_hardware {
         finalize_for_test();
         assert_eq!(initialize_direct_hardware(false), CKR_OK as CK_RV);
         let slot_id = fido2_slot_id();
-        let mut before = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut before = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot_id, &mut before),
             CKR_OK as CK_RV
@@ -4802,7 +4802,7 @@ mod fido2_hardware {
             "initial FIDO2 PIN provisioning through C_SetPIN failed"
         );
 
-        let mut after = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut after = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot_id, &mut after),
             CKR_OK as CK_RV
@@ -4861,7 +4861,7 @@ mod fido2_hardware {
         finalize_for_test();
         assert_eq!(initialize_direct_hardware(false), CKR_OK as CK_RV);
         let slot_id = fido2_slot_id();
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot_id, &mut token_info),
             CKR_OK as CK_RV

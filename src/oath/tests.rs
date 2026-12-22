@@ -327,7 +327,7 @@ fn passwordless_slot_requires_login_for_inventory_and_device_operations() {
     let device = Arc::new(crate::device::DeviceContext::from_endpoint(c.as_ref()));
     let mut slot = crate::backend::OathSlot::new(c.clone(), AID.to_vec(), device);
     let credential = Credential::from_name(b"x".to_vec(), 0x11).unwrap();
-    let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+    let mut info: CK_TOKEN_INFO = Default::default();
     slot.get_token_info(&mut info).unwrap();
     assert_ne!(info.flags & CKF_LOGIN_REQUIRED as CK_FLAGS, 0);
     assert_ne!(info.flags & CKF_USER_PIN_INITIALIZED as CK_FLAGS, 0);

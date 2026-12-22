@@ -1812,7 +1812,7 @@ mod tests {
         let mut slot = Fido2Slot::new_with_device(connector, FIDO2_AID.to_vec(), device);
         slot.init_slot().unwrap();
 
-        let mut slot_info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+        let mut slot_info = CK_SLOT_INFO::default();
         slot.get_slot_info(&mut slot_info).unwrap();
         assert!(
             slot_info
@@ -1823,7 +1823,7 @@ mod tests {
         assert_eq!(slot_info.firmwareVersion.major, 5);
         assert_eq!(slot_info.firmwareVersion.minor, 80);
 
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         slot.get_token_info(&mut token_info).unwrap();
         assert!(
             token_info
@@ -1865,7 +1865,7 @@ mod tests {
         ]));
         let slot = Fido2Slot::new(connector, FIDO2_AID.to_vec());
 
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         slot.get_token_info(&mut token_info).unwrap();
         assert_eq!(token_info.ulMinPinLen, 4);
         assert_eq!(token_info.ulMaxPinLen, 63);
@@ -1882,7 +1882,7 @@ mod tests {
         let mut slot = Fido2Slot::new(connector.clone(), FIDO2_AID.to_vec());
         slot.set_pin(&[], "ra\u{0308}ka".as_bytes()).unwrap();
 
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         slot.get_token_info(&mut token_info).unwrap();
         assert_ne!(token_info.flags & CKF_USER_PIN_INITIALIZED as CK_FLAGS, 0);
         let commands = connector.commands.borrow();
@@ -1931,7 +1931,7 @@ mod tests {
         let mut slot = Fido2Slot::new(connector.clone(), FIDO2_AID.to_vec());
         slot.set_pin(b"old-PIN", b"new-PIN").unwrap();
 
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         slot.get_token_info(&mut token_info).unwrap();
         assert_ne!(token_info.flags & CKF_USER_PIN_INITIALIZED as CK_FLAGS, 0);
 
@@ -1960,7 +1960,7 @@ mod tests {
         slot.set_discovery_error(&error);
 
         assert!(slot.is_present());
-        let mut slot_info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+        let mut slot_info = CK_SLOT_INFO::default();
         slot.get_slot_info(&mut slot_info).unwrap();
         assert!(
             slot_info
@@ -1968,7 +1968,7 @@ mod tests {
                 .windows(b"FIDO2".len())
                 .any(|window| window == b"FIDO2")
         );
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         assert!(slot.get_token_info(&mut token_info).is_err());
     }
 

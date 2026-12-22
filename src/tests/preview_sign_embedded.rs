@@ -186,7 +186,7 @@ fn every_embedded_ccid_applet_starts_with_public_ro_and_rw_sessions() {
     );
     let mut labels = Vec::new();
     for slot in slots {
-        let mut token = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token = CK_TOKEN_INFO::default();
         assert_eq!(
             crate::api::C_GetTokenInfo(slot, &mut token),
             CKR_OK as CK_RV
@@ -210,7 +210,7 @@ fn every_embedded_ccid_applet_starts_with_public_ro_and_rw_sessions() {
                 CKR_OK as CK_RV,
                 "failed to open {label}"
             );
-            let mut info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+            let mut info = CK_SESSION_INFO::default();
             assert_eq!(
                 crate::api::C_GetSessionInfo(session, &mut info),
                 CKR_OK as CK_RV,
@@ -273,7 +273,7 @@ fn embedded_piv_pqc_enforces_token_wide_role_transitions() {
     let labels = slots
         .iter()
         .map(|slot| {
-            let mut info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+            let mut info = CK_TOKEN_INFO::default();
             assert_eq!(
                 crate::api::C_GetTokenInfo(*slot, &mut info),
                 CKR_OK as CK_RV
@@ -306,7 +306,7 @@ fn embedded_piv_pqc_enforces_token_wide_role_transitions() {
         ),
         CKR_OK as CK_RV
     );
-    let mut session_info = unsafe { std::mem::zeroed::<CK_SESSION_INFO>() };
+    let mut session_info = CK_SESSION_INFO::default();
     assert_eq!(
         crate::api::C_GetSessionInfo(session, &mut session_info),
         CKR_OK as CK_RV

@@ -3794,7 +3794,7 @@ pub fn slot_info_does_not_trigger_slot_discovery() {
     );
     install_test_slot_with_backend(TEST_SLOT_ID, Box::new(test_slot(false)));
 
-    let mut slot_info = unsafe { ::std::mem::zeroed::<CK_SLOT_INFO>() };
+    let mut slot_info = CK_SLOT_INFO::default();
     assert_eq!(
         crate::api::C_GetSlotInfo(TEST_SLOT_ID, &mut slot_info),
         CKR_OK as CK_RV

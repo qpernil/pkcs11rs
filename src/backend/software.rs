@@ -548,7 +548,7 @@ mod tests {
                 )),
                 CKR_OK as CK_RV
             );
-            let mut info: CK_TOKEN_INFO = unsafe { std::mem::zeroed() };
+            let mut info: CK_TOKEN_INFO = Default::default();
             assert_eq!(
                 provider.call(|| crate::api::C_GetTokenInfo(slot_id, &mut info)),
                 CKR_OK as CK_RV
@@ -640,7 +640,7 @@ mod tests {
     #[test]
     fn metadata_identifies_a_non_hardware_slot() {
         let slot = SoftwareSlot::new(String::from("signing"), 3);
-        let mut slot_info = unsafe { std::mem::zeroed::<CK_SLOT_INFO>() };
+        let mut slot_info = CK_SLOT_INFO::default();
         slot.get_slot_info(&mut slot_info).unwrap();
         assert_eq!(slot_info.flags, CKF_TOKEN_PRESENT as CK_FLAGS);
         assert_eq!(slot_info.flags & CKF_HW_SLOT as CK_FLAGS, 0);
@@ -649,7 +649,7 @@ mod tests {
             b"pkcs11rs software slot: signing"
         );
 
-        let mut token_info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+        let mut token_info = CK_TOKEN_INFO::default();
         slot.get_token_info(&mut token_info).unwrap();
         assert_eq!(
             token_info.flags,

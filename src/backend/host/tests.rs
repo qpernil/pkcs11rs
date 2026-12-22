@@ -24,7 +24,7 @@ fn host_profiles_reflect_the_native_and_composition_surface() {
         ]
     );
     assert!(slot.supports_public_certificates_token_profile(1));
-    let mut info = unsafe { std::mem::zeroed::<CK_TOKEN_INFO>() };
+    let mut info = CK_TOKEN_INFO::default();
     slot.get_token_info(&mut info).unwrap();
     assert!(
         String::from_utf8_lossy(&info.serialNumber)
