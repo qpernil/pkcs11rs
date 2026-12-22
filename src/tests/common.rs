@@ -6936,6 +6936,20 @@ fn yubihsm_aes_gcm_round_trip_uses_hardware_ecb() {
         pParameter: (&mut parameters as *mut CK_GCM_PARAMS).cast(),
         ulParameterLen: std::mem::size_of::<CK_GCM_PARAMS>() as CK_ULONG,
     };
+    for tag in [0, 8, 31, 32, 64, 95, 97, 127, 129] {
+        parameters.ulTagBits = tag;
+        mechanism.pParameter = (&mut parameters as *mut CK_GCM_PARAMS).cast();
+        assert_eq!(
+            crate::api::C_EncryptInit(session, &mut mechanism, key),
+            CKR_MECHANISM_PARAM_INVALID as CK_RV
+        );
+        assert_eq!(
+            crate::api::C_DecryptInit(session, &mut mechanism, key),
+            CKR_MECHANISM_PARAM_INVALID as CK_RV
+        );
+    }
+    parameters.ulTagBits = 128;
+    mechanism.pParameter = (&mut parameters as *mut CK_GCM_PARAMS).cast();
     let mut plaintext: Vec<u8> = (0..5003).map(|index| index as u8).collect();
     let mut encrypted_len = 0;
     assert_eq!(

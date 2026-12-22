@@ -399,6 +399,10 @@ plaintext. Other cipher mechanisms retain their buffered multipart behavior.
 
 The slot advertises these exact mechanism groups:
 
+The software provider accepts GCM and GMAC tags of 96, 104, 112, 120 or 128
+bits. Shorter and nonstandard tag lengths return `CKR_MECHANISM_PARAM_INVALID`.
+The PKCS #11 interface has no short-tag opt-in.
+
 Hash-specific RSA PKCS/PSS and ECDSA signatures use the same incremental
 hashing for single-part and multipart calls. The private operation consumes
 one digest (or RSA DigestInfo). Raw RSA/ECDSA, pure ML-DSA and EdDSA retain

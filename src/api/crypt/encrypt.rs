@@ -121,7 +121,7 @@ pub(crate) fn parse_gcm_parameters(mechanism: &CK_MECHANISM) -> Result<GcmParame
     if iv_len == 0
         || iv_len > u32::MAX as usize
         || aad_len > u32::MAX as usize
-        || tag_bits > 128
+        || !software_key_core::software_symmetric::GcmTagPolicy::General.accepts(tag_bits)
         || parameters.pIv.is_null()
         || (aad_len != 0 && parameters.pAAD.is_null())
     {
