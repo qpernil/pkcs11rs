@@ -1,0 +1,158 @@
+{
+  "date": "2026-12-22",
+  "host": "Apple M5 Pro, aarch64-apple-darwin",
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "lockfile_sha256": {
+    "pkcs11rs": "0a7e2fd39a60538d1e55f8981a2f30bb43855569e88b9b12a7ce642b78f96c3a",
+    "software-key-core": "504b79dc01ab4202755c08e1b9ddd06e30db2113a55dcf01c8d1bb4ab7d2e293"
+  },
+  "command": [
+    "cargo",
+    "test",
+    "--offline",
+    "--locked",
+    "-p",
+    "{package}",
+    "--lib",
+    "--no-default-features",
+    "--no-run",
+    "--message-format=json",
+    "--config",
+    "profile.dev.package.\"*\".opt-level={dependency_opt_level}"
+  ],
+  "test_command": [
+    "{executable}",
+    "--quiet"
+  ],
+  "environment": {
+    "PKCS11RS_HARDWARE_DISCOVERY": "0"
+  },
+  "method": "Each level used its own empty target directory. The software-key-core build reused compatible artifacts from pkcs11rs at that level. Both packages were built before the source splits. The binaries ran directly in their respective package roots with default harness concurrency and all other PKCS11RS_ variables removed. Recorded seconds are wall time. The harness reports test time separately. The second pair reverses the order of dependency optimization levels.",
+  "concurrent_work": "Other verification jobs overlapped part of the first unoptimized pkcs11rs run. The second pair ran without concurrent builds or other test jobs.",
+  "measurements": [
+    {
+      "stage": "build",
+      "package": "pkcs11rs",
+      "dependency_opt_level": 0,
+      "seconds": 36.066,
+      "exit_code": 0
+    },
+    {
+      "stage": "build",
+      "package": "pkcs11rs",
+      "dependency_opt_level": 3,
+      "seconds": 39.125,
+      "exit_code": 0
+    },
+    {
+      "stage": "build",
+      "package": "software-key-core",
+      "dependency_opt_level": 0,
+      "seconds": 10.137,
+      "exit_code": 0
+    },
+    {
+      "stage": "build",
+      "package": "software-key-core",
+      "dependency_opt_level": 3,
+      "seconds": 11.849,
+      "exit_code": 0
+    },
+    {
+      "package": "pkcs11rs",
+      "dependency_opt_level": 0,
+      "harness_seconds": 974.26,
+      "passed": 983,
+      "failed": 0,
+      "ignored": 8,
+      "seconds": 975.167,
+      "exit_code": 0,
+      "iteration": 1,
+      "stage": "test"
+    },
+    {
+      "package": "pkcs11rs",
+      "dependency_opt_level": 3,
+      "harness_seconds": 22.64,
+      "passed": 983,
+      "failed": 0,
+      "ignored": 8,
+      "seconds": 23.198,
+      "exit_code": 0,
+      "iteration": 1,
+      "stage": "test"
+    },
+    {
+      "package": "software-key-core",
+      "dependency_opt_level": 0,
+      "harness_seconds": 48.48,
+      "passed": 135,
+      "failed": 0,
+      "ignored": 1,
+      "seconds": 48.973,
+      "exit_code": 0,
+      "iteration": 1,
+      "stage": "test"
+    },
+    {
+      "package": "software-key-core",
+      "dependency_opt_level": 3,
+      "harness_seconds": 14.42,
+      "passed": 135,
+      "failed": 0,
+      "ignored": 1,
+      "seconds": 14.893,
+      "exit_code": 0,
+      "iteration": 1,
+      "stage": "test"
+    },
+    {
+      "package": "pkcs11rs",
+      "dependency_opt_level": 3,
+      "harness_seconds": 22.49,
+      "passed": 983,
+      "failed": 0,
+      "ignored": 8,
+      "seconds": 22.502,
+      "exit_code": 0,
+      "iteration": 2,
+      "stage": "test"
+    },
+    {
+      "package": "pkcs11rs",
+      "dependency_opt_level": 0,
+      "harness_seconds": 916.3,
+      "passed": 983,
+      "failed": 0,
+      "ignored": 8,
+      "seconds": 916.317,
+      "exit_code": 0,
+      "iteration": 2,
+      "stage": "test"
+    },
+    {
+      "package": "software-key-core",
+      "dependency_opt_level": 3,
+      "harness_seconds": 13.33,
+      "passed": 135,
+      "failed": 0,
+      "ignored": 1,
+      "seconds": 13.337,
+      "exit_code": 0,
+      "iteration": 2,
+      "stage": "test"
+    },
+    {
+      "package": "software-key-core",
+      "dependency_opt_level": 0,
+      "harness_seconds": 44.28,
+      "passed": 135,
+      "failed": 0,
+      "ignored": 1,
+      "seconds": 44.288,
+      "exit_code": 0,
+      "iteration": 2,
+      "stage": "test"
+    }
+  ]
+}

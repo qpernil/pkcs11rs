@@ -418,6 +418,10 @@ pins, vendored dependencies, and non-Cargo projects require separate upstream re
 
 ## Build
 
+For local optimized iteration, use `cargo build --profile dev-fast --locked -p pkcs11rs`.
+Use `--release` for distribution and benchmarks. Add `-p pkcs11rs` to build only
+the library. See [build profiles](docs/build-performance.md).
+
 The first-party `software-key-core`, `virtual-yubikey-core`, and
 `virtual-yubihsm-core` crates are sibling path dependencies. Keep all four working repositories in the same
 parent directory. The virtual device cores also depend directly on the

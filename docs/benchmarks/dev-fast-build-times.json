@@ -1,0 +1,43 @@
+{
+  "date": "2026-12-17",
+  "host": "Apple M5 Pro, aarch64-apple-darwin",
+  "compiler": "rustc 1.100.1 (20ddd0171 2026-11-25)",
+  "command": [
+    "cargo",
+    "build",
+    "--profile",
+    "dev-fast",
+    "-p",
+    "pkcs11rs",
+    "--locked",
+    "--offline"
+  ],
+  "method": "Warm package build, then three timestamp changes and a comment edit in src/lib.rs. Wall time includes Cargo startup. No concurrent builds.",
+  "measurements": [
+    {
+      "stage": "warmup",
+      "seconds": 3.177,
+      "exit_code": 0
+    },
+    {
+      "stage": "touch",
+      "seconds": 1.168,
+      "exit_code": 0
+    },
+    {
+      "stage": "touch",
+      "seconds": 1.163,
+      "exit_code": 0
+    },
+    {
+      "stage": "touch",
+      "seconds": 1.158,
+      "exit_code": 0
+    },
+    {
+      "stage": "edit",
+      "seconds": 1.187,
+      "exit_code": 0
+    }
+  ]
+}

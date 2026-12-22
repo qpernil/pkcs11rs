@@ -102,3 +102,13 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["N
 
 [patch.crates-io]
 hidapi = { path = "vendor/hidapi" }
+
+# Keep cryptographic dependencies optimized in debug and test builds.
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.dev-fast]
+inherits = "release"
+incremental = true
+codegen-units = 256
+lto = "off"

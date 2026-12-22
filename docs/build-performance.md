@@ -1,5 +1,41 @@
 # Build performance
 
+## Local builds
+
+Use `cargo build --profile dev-fast --locked -p pkcs11rs` for repeated
+optimized local builds. This profile inherits release settings, enables
+incremental compilation, uses 256 codegen units and disables LTO. Its
+artifacts live under `target/dev-fast/`. Use `--release` for distribution
+and performance measurements. Debug and test builds optimize external
+dependencies at level 3 to keep cryptographic operations practical.
+
+On an Apple M5 Pro, a warm `dev-fast` package rebuild after touching
+`src/lib.rs` took a median of 1.16 s across three runs. A one-line comment
+edit took 1.19 s. These [raw observations](benchmarks/dev-fast-build-times.json)
+measure incremental bookkeeping. A code change that invalidates optimized
+functions can cost more. The 9 s release measurements below use another
+compiler and a workspace build, so they are not a controlled comparison.
+
+## Test runtime
+
+Cargo's test profile inherits the dev profile. The package override optimizes
+dependencies at level 3 and leaves workspace members at level 0. The table
+compares test executable wall times on an Apple M5 Pro with rustc 1.100.1.
+It uses the second pair of runs, with no concurrent builds or other test jobs.
+
+| Library | Passed | Ignored | Dependencies at 0 | Dependencies at 3 | Speedup |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `pkcs11rs` | 983 | 8 | 916.32 s | 22.50 s | 40.7× |
+| `software-key-core` | 135 | 1 | 44.29 s | 13.34 s | 3.3× |
+
+Each package used its own locked library suite with default features disabled
+and hardware discovery off. Cargo built each binary once per profile. Each
+binary ran twice, reversing the order for the second pair. Compilation time
+is excluded. The [raw observations](benchmarks/test-profile-times.json)
+include the exact commands, lockfile hashes, build times and both pairs of
+test runs. Other verification jobs overlapped part of the first unoptimized
+pkcs11rs run.
+
 ## Release compilation
 
 `cargo build --release` builds the workspace's default members, including the
