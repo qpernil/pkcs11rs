@@ -92,11 +92,18 @@ fn stored_u64_to_cryptoki_ulong(value: u64) -> Result<crate::CK_ULONG, Error> {
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct SoftwarePublicStorageProvider {
     store: SoftwareTokenStore,
     records: LocalStorageProvider,
     active_key: Rc<RefCell<Option<Zeroizing<[u8; MASTER_KEY_LENGTH]>>>>,
+}
+
+impl std::fmt::Debug for SoftwarePublicStorageProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SoftwarePublicStorageProvider")
+            .field("store", &self.store)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SoftwarePublicStorageProvider {
@@ -347,12 +354,19 @@ struct StoredAttributes {
     derive_template: Option<Vec<u8>>,
 }
 
-#[derive(Debug)]
 pub(crate) struct SoftwareTokenStore {
     name: String,
     root: PathBuf,
     records: LocalStorageProvider,
     discovery_pin: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl std::fmt::Debug for SoftwareTokenStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SoftwareTokenStore")
+            .field("name", &self.name)
+            .finish_non_exhaustive()
+    }
 }
 
 impl SoftwareTokenStore {
@@ -3211,6 +3225,23 @@ mod tests {
             first.login(b"one sufficiently long pin"),
             Err(Error::Generic(rv)) if rv == CKR_DATA_INVALID as crate::CK_RV
         ));
+    }
+
+    #[test]
+    fn debug_omits_discovery_pin_and_active_key() {
+        let directory = TestDirectory::new();
+        let provider = SoftwarePublicStorageProvider::open(
+            "test".into(),
+            directory.0.clone(),
+            Some(vec![213; 16]),
+            Rc::new(RefCell::new(Some(Zeroizing::new([217; 32])))),
+        )
+        .unwrap();
+        for value in [&provider as &dyn std::fmt::Debug, &provider.store] {
+            for text in [format!("{value:?}"), format!("{value:#?}")] {
+                assert!(!text.contains("213") && !text.contains("217"));
+            }
+        }
     }
 
     #[test]
