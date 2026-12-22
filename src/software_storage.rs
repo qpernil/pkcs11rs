@@ -49,7 +49,21 @@ const SECRET_RECORD_SCHEMA: &str = "pkcs11rs-software-secret-key";
 const FORMAT_VERSION: u64 = 4;
 const IDENTITY_RECORD_VERSION: u64 = 5;
 const PRIVATE_ATTRIBUTES_VERSION: u64 = 5;
-const HEADER_FORMAT_VERSION: u64 = 3;
+const HEADER_FORMAT_VERSION: u64 = 4;
+const LEGACY_HEADER_VERSION: u64 = 3;
+const SCRYPT_LOG_N: u8 = 15;
+const SCRYPT_R: u32 = 8;
+const SCRYPT_P: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WrappingKdf {
+    Legacy,
+    Scrypt { log_n: u8 },
+}
+
+const CURRENT_KDF: WrappingKdf = WrappingKdf::Scrypt {
+    log_n: SCRYPT_LOG_N,
+};
 const KDF_NAME: &str = "pbkdf2-hmac-sha256";
 const KDF_ITERATIONS: u32 = 10_000;
 const AEAD_NAME: &str = "aes-256-gcm";
@@ -141,14 +155,33 @@ impl SoftwarePublicStorageProvider {
             .read_current_header()
             .map_err(public_storage_error)?
             .ok_or(StorageError::Unavailable)?;
-        let header = decode_header(&encoded).map_err(public_storage_error)?;
-        self.store
+        let mut header = decode_header(&encoded).map_err(public_storage_error)?;
+        let key = self
+            .store
             .unwrap_master_key(
                 discovery_pin.as_ref(),
                 PinRole::DiscoveryPublic,
                 &header.discovery_public,
             )
-            .map_err(public_storage_error)
+            .map_err(public_storage_error)?;
+        if header.discovery_public.kdf == WrappingKdf::Legacy {
+            header.generation = header
+                .generation
+                .checked_add(1)
+                .ok_or(StorageError::Unavailable)?;
+            header.discovery_public = wrap_master_key(
+                &self.store.name,
+                PinRole::DiscoveryPublic,
+                header.generation,
+                discovery_pin,
+                key.as_ref(),
+            )
+            .map_err(public_storage_error)?;
+            self.store
+                .publish_replacement_header(&header)
+                .map_err(public_storage_error)?;
+        }
+        Ok(key)
     }
 
     fn has_login_key(&self) -> Result<bool, StorageError> {
@@ -290,6 +323,7 @@ struct UserWrappedMasterKeys {
 
 #[derive(Clone, Debug)]
 struct WrappedMasterKey {
+    kdf: WrappingKdf,
     generation: u64,
     salt: [u8; SALT_LENGTH],
     nonce: [u8; NONCE_LENGTH],
@@ -419,13 +453,16 @@ impl SoftwareTokenStore {
         let Some((_, encoded)) = self.read_current_header()? else {
             return Err(crate::CKR_TOKEN_NOT_INITIALIZED.into());
         };
-        let header = decode_header(&encoded)?;
+        let mut header = decode_header(&encoded)?;
         let user = header
             .user
             .as_ref()
             .ok_or(crate::CKR_USER_PIN_NOT_INITIALIZED)?;
         let public = self.unwrap_master_key(pin, PinRole::UserPublic, &user.public)?;
         let private = self.unwrap_master_key(pin, PinRole::UserPrivate, &user.private)?;
+        if user.public.kdf == WrappingKdf::Legacy || user.private.kdf == WrappingKdf::Legacy {
+            self.replace_user_wrappers(&mut header, pin, &public, &private)?;
+        }
         Ok((public, private))
     }
 
@@ -434,8 +471,11 @@ impl SoftwareTokenStore {
         let Some((_, encoded)) = self.read_current_header()? else {
             return Err(crate::CKR_TOKEN_NOT_INITIALIZED.into());
         };
-        let header = decode_header(&encoded)?;
+        let mut header = decode_header(&encoded)?;
         let public = self.unwrap_master_key(pin, PinRole::SoPublic, &header.so_public)?;
+        if header.so_public.kdf == WrappingKdf::Legacy {
+            self.replace_so_wrapper(&mut header, pin, &public)?;
+        }
         Ok(public)
     }
 
@@ -445,8 +485,8 @@ impl SoftwareTokenStore {
         role: PinRole,
         wrapped: &WrappedMasterKey,
     ) -> Result<Zeroizing<[u8; MASTER_KEY_LENGTH]>, Error> {
-        let wrapping_key = derive_wrapping_key(pin, &wrapped.salt)?;
-        let aad = header_aad(&self.name, role, wrapped.generation);
+        let wrapping_key = derive_wrapping_key(wrapped.kdf, pin, &wrapped.salt)?;
+        let aad = header_aad(&self.name, role, wrapped.generation, wrapped.kdf);
         let plaintext = match decrypt(
             wrapping_key.as_ref(),
             &wrapped.nonce,
@@ -552,9 +592,27 @@ impl SoftwareTokenStore {
 
     pub(crate) fn change_pin(&self, old_pin: &[u8], new_pin: &[u8]) -> Result<(), Error> {
         validate_software_pin(new_pin)?;
-        let (public, private) = self.login(old_pin)?;
-        let (_, encoded) = self.read_current_header()?.ok_or(CKR_DEVICE_ERROR)?;
+        validate_software_pin(old_pin)?;
+        let (_, encoded) = self
+            .read_current_header()?
+            .ok_or(crate::CKR_TOKEN_NOT_INITIALIZED)?;
         let mut header = decode_header(&encoded)?;
+        let user = header
+            .user
+            .as_ref()
+            .ok_or(crate::CKR_USER_PIN_NOT_INITIALIZED)?;
+        let public = self.unwrap_master_key(old_pin, PinRole::UserPublic, &user.public)?;
+        let private = self.unwrap_master_key(old_pin, PinRole::UserPrivate, &user.private)?;
+        self.replace_user_wrappers(&mut header, new_pin, &public, &private)
+    }
+
+    fn replace_user_wrappers(
+        &self,
+        header: &mut Header,
+        new_pin: &[u8],
+        public: &UnwrappedMasterKey,
+        private: &UnwrappedMasterKey,
+    ) -> Result<(), Error> {
         let generation = header.generation.checked_add(1).ok_or(CKR_DEVICE_ERROR)?;
         header.generation = generation;
         header.user = Some(UserWrappedMasterKeys {
@@ -573,14 +631,26 @@ impl SoftwareTokenStore {
                 private.as_ref(),
             )?,
         });
-        self.publish_replacement_header(&header)
+        self.publish_replacement_header(header)
     }
 
     pub(crate) fn change_so_pin(&self, old_pin: &[u8], new_pin: &[u8]) -> Result<(), Error> {
         validate_software_pin(new_pin)?;
-        let public = self.login_so(old_pin)?;
-        let (_, encoded) = self.read_current_header()?.ok_or(CKR_DEVICE_ERROR)?;
+        validate_software_pin(old_pin)?;
+        let (_, encoded) = self
+            .read_current_header()?
+            .ok_or(crate::CKR_TOKEN_NOT_INITIALIZED)?;
         let mut header = decode_header(&encoded)?;
+        let public = self.unwrap_master_key(old_pin, PinRole::SoPublic, &header.so_public)?;
+        self.replace_so_wrapper(&mut header, new_pin, &public)
+    }
+
+    fn replace_so_wrapper(
+        &self,
+        header: &mut Header,
+        new_pin: &[u8],
+        public: &UnwrappedMasterKey,
+    ) -> Result<(), Error> {
         let generation = header.generation.checked_add(1).ok_or(CKR_DEVICE_ERROR)?;
         header.generation = generation;
         header.so_public = wrap_master_key(
@@ -590,7 +660,7 @@ impl SoftwareTokenStore {
             new_pin,
             public.as_ref(),
         )?;
-        self.publish_replacement_header(&header)
+        self.publish_replacement_header(header)
     }
 
     pub(crate) fn init_user_pin(
@@ -829,8 +899,19 @@ fn set_private_file_permissions(_path: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn derive_wrapping_key(pin: &[u8], salt: &[u8; SALT_LENGTH]) -> Result<Zeroizing<[u8; 32]>, Error> {
+fn derive_wrapping_key(
+    kdf: WrappingKdf,
+    pin: &[u8],
+    salt: &[u8; SALT_LENGTH],
+) -> Result<Zeroizing<[u8; 32]>, Error> {
     let mut key = Zeroizing::new([0u8; 32]);
+    if let WrappingKdf::Scrypt { log_n } = kdf {
+        let params = pkcs8::pkcs5::scrypt::Params::new(log_n, SCRYPT_R, SCRYPT_P)
+            .map_err(|_| Error::from(CKR_DATA_INVALID))?;
+        pkcs8::pkcs5::scrypt::scrypt(pin, salt, &params, key.as_mut())
+            .map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
+        return Ok(key);
+    }
     let derived = software_key_core::digest::pbkdf2_hmac(
         software_key_core::digest::HashAlgorithm::Sha256,
         pin,
@@ -878,7 +959,7 @@ fn crypt(
     })
 }
 
-fn header_aad(name: &str, role: PinRole, generation: u64) -> Vec<u8> {
+fn header_aad(name: &str, role: PinRole, generation: u64, kdf: WrappingKdf) -> Vec<u8> {
     let mut aad = Vec::with_capacity(HEADER_SCHEMA.len() + name.len() + 20);
     aad.extend_from_slice(HEADER_SCHEMA.as_bytes());
     aad.push(0);
@@ -887,6 +968,13 @@ fn header_aad(name: &str, role: PinRole, generation: u64) -> Vec<u8> {
     aad.extend_from_slice(role.aad_label());
     aad.push(0);
     aad.extend_from_slice(&generation.to_be_bytes());
+    if let WrappingKdf::Scrypt { log_n } = kdf {
+        aad.extend_from_slice(&HEADER_FORMAT_VERSION.to_be_bytes());
+        aad.extend_from_slice(b"scrypt");
+        aad.push(log_n);
+        aad.extend_from_slice(&SCRYPT_R.to_be_bytes());
+        aad.extend_from_slice(&SCRYPT_P.to_be_bytes());
+    }
     aad
 }
 
@@ -916,14 +1004,16 @@ fn wrap_master_key(
     let mut nonce = [0u8; NONCE_LENGTH];
     getrandom::fill(&mut salt).map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
     getrandom::fill(&mut nonce).map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
-    let wrapping_key = derive_wrapping_key(pin, &salt)?;
+    let kdf = CURRENT_KDF;
+    let wrapping_key = derive_wrapping_key(kdf, pin, &salt)?;
     let wrapped = encrypt(
         wrapping_key.as_ref(),
         &nonce,
-        &header_aad(name, role, generation),
+        &header_aad(name, role, generation, kdf),
         master_key,
     )?;
     Ok(WrappedMasterKey {
+        kdf,
         generation,
         salt,
         nonce,
@@ -934,18 +1024,23 @@ fn wrap_master_key(
 fn decode_header(encoded: &[u8]) -> Result<Header, Error> {
     let mut decoder = Decoder::new(encoded);
     let field_count = decoder.array().map_err(|_| CKR_DATA_INVALID)?;
-    if !matches!(field_count, Some(16 | 24))
-        || decoder.str().map_err(|_| CKR_DATA_INVALID)? != HEADER_SCHEMA
-        || decoder.u64().map_err(|_| CKR_DATA_INVALID)? != HEADER_FORMAT_VERSION
+    if decoder.str().map_err(|_| CKR_DATA_INVALID)? != HEADER_SCHEMA {
+        return Err(CKR_DATA_INVALID.into());
+    }
+    let version = decoder.u64().map_err(|_| CKR_DATA_INVALID)?;
+    let legacy = match version {
+        LEGACY_HEADER_VERSION => true,
+        HEADER_FORMAT_VERSION => false,
+        _ => return Err(CKR_DATA_INVALID.into()),
+    };
+    let generation = decoder.u64().map_err(|_| CKR_DATA_INVALID)?;
+    if legacy
+        && (decoder.str().map_err(|_| CKR_DATA_INVALID)? != KDF_NAME
+            || decoder.u32().map_err(|_| CKR_DATA_INVALID)? != KDF_ITERATIONS)
     {
         return Err(CKR_DATA_INVALID.into());
     }
-    let generation = decoder.u64().map_err(|_| CKR_DATA_INVALID)?;
-    if generation == 0
-        || decoder.str().map_err(|_| CKR_DATA_INVALID)? != KDF_NAME
-        || decoder.u32().map_err(|_| CKR_DATA_INVALID)? != KDF_ITERATIONS
-        || decoder.str().map_err(|_| CKR_DATA_INVALID)? != AEAD_NAME
-    {
+    if generation == 0 || decoder.str().map_err(|_| CKR_DATA_INVALID)? != AEAD_NAME {
         return Err(CKR_DATA_INVALID.into());
     }
     let label = decoder
@@ -953,16 +1048,16 @@ fn decode_header(encoded: &[u8]) -> Result<Header, Error> {
         .map_err(|_| CKR_DATA_INVALID)?
         .try_into()
         .map_err(|_| Error::from(CKR_DATA_INVALID))?;
-    let discovery_public = decode_wrapped_master_key(&mut decoder, generation)?;
-    let so_public = decode_wrapped_master_key(&mut decoder, generation)?;
+    let discovery_public = decode_wrapped_master_key(&mut decoder, generation, legacy)?;
+    let so_public = decode_wrapped_master_key(&mut decoder, generation, legacy)?;
     let user = match decoder.bool().map_err(|_| CKR_DATA_INVALID)? {
         false => None,
         true => Some(UserWrappedMasterKeys {
-            public: decode_wrapped_master_key(&mut decoder, generation)?,
-            private: decode_wrapped_master_key(&mut decoder, generation)?,
+            public: decode_wrapped_master_key(&mut decoder, generation, legacy)?,
+            private: decode_wrapped_master_key(&mut decoder, generation, legacy)?,
         }),
     };
-    if field_count != Some(if user.is_some() { 24 } else { 16 })
+    if field_count != Some(header_fields(legacy, user.is_some()))
         || discovery_public.wrapped_master_key.len() != MASTER_KEY_LENGTH + TAG_LENGTH
         || so_public.wrapped_master_key.len() != MASTER_KEY_LENGTH + TAG_LENGTH
         || user.as_ref().is_some_and(|user| {
@@ -980,7 +1075,7 @@ fn decode_header(encoded: &[u8]) -> Result<Header, Error> {
         so_public,
         user,
     };
-    if encode_header(&header)? != encoded {
+    if encode_header_version(&header, legacy)? != encoded {
         return Err(CKR_DATA_INVALID.into());
     }
     Ok(header)
@@ -989,11 +1084,38 @@ fn decode_header(encoded: &[u8]) -> Result<Header, Error> {
 fn decode_wrapped_master_key(
     decoder: &mut Decoder<'_>,
     header_generation: u64,
+    legacy: bool,
 ) -> Result<WrappedMasterKey, Error> {
     let generation = decoder.u64().map_err(|_| CKR_DATA_INVALID)?;
     if generation == 0 || generation > header_generation {
         return Err(CKR_DATA_INVALID.into());
     }
+    // An older wrapper can survive a different role's PIN change. Never
+    // accept a new PBKDF2 wrapper in a version-4 generation.
+    let kdf = if legacy {
+        WrappingKdf::Legacy
+    } else {
+        match decoder.array().map_err(|_| CKR_DATA_INVALID)? {
+            Some(2)
+                if generation < header_generation
+                    && decoder.str().map_err(|_| CKR_DATA_INVALID)? == KDF_NAME
+                    && decoder.u32().map_err(|_| CKR_DATA_INVALID)? == KDF_ITERATIONS =>
+            {
+                WrappingKdf::Legacy
+            }
+            Some(4) if decoder.str().map_err(|_| CKR_DATA_INVALID)? == "scrypt" => {
+                let log_n = decoder.u8().map_err(|_| CKR_DATA_INVALID)?;
+                if !(15..=16).contains(&log_n)
+                    || decoder.u32().map_err(|_| CKR_DATA_INVALID)? != SCRYPT_R
+                    || decoder.u32().map_err(|_| CKR_DATA_INVALID)? != SCRYPT_P
+                {
+                    return Err(CKR_DATA_INVALID.into());
+                }
+                WrappingKdf::Scrypt { log_n }
+            }
+            _ => return Err(CKR_DATA_INVALID.into()),
+        }
+    };
     let salt = decoder
         .bytes()
         .map_err(|_| CKR_DATA_INVALID)?
@@ -1006,6 +1128,7 @@ fn decode_wrapped_master_key(
         .map_err(|_| Error::from(CKR_DATA_INVALID))?;
     let wrapped_master_key = decoder.bytes().map_err(|_| CKR_DATA_INVALID)?.to_vec();
     Ok(WrappedMasterKey {
+        kdf,
         generation,
         salt,
         nonce,
@@ -1013,42 +1136,75 @@ fn decode_wrapped_master_key(
     })
 }
 
-fn encode_header(header: &Header) -> Result<Vec<u8>, Error> {
-    let mut encoded = Vec::new();
-    let field_count = if header.user.is_some() { 24 } else { 16 };
-    let mut encoder = Encoder::new(&mut encoded);
-    encoder
-        .array(field_count)
-        .and_then(|encoder| encoder.str(HEADER_SCHEMA))
-        .and_then(|encoder| encoder.u64(HEADER_FORMAT_VERSION))
-        .and_then(|encoder| encoder.u64(header.generation))
-        .and_then(|encoder| encoder.str(KDF_NAME))
-        .and_then(|encoder| encoder.u32(KDF_ITERATIONS))
-        .and_then(|encoder| encoder.str(AEAD_NAME))
-        .and_then(|encoder| encoder.bytes(&header.label))
-        .and_then(|encoder| encoder.u64(header.discovery_public.generation))
-        .and_then(|encoder| encoder.bytes(&header.discovery_public.salt))
-        .and_then(|encoder| encoder.bytes(&header.discovery_public.nonce))
-        .and_then(|encoder| encoder.bytes(&header.discovery_public.wrapped_master_key))
-        .and_then(|encoder| encoder.u64(header.so_public.generation))
-        .and_then(|encoder| encoder.bytes(&header.so_public.salt))
-        .and_then(|encoder| encoder.bytes(&header.so_public.nonce))
-        .and_then(|encoder| encoder.bytes(&header.so_public.wrapped_master_key))
-        .and_then(|encoder| encoder.bool(header.user.is_some()))
-        .map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
-    if let Some(user) = &header.user {
-        encoder
-            .u64(user.public.generation)
-            .and_then(|encoder| encoder.bytes(&user.public.salt))
-            .and_then(|encoder| encoder.bytes(&user.public.nonce))
-            .and_then(|encoder| encoder.bytes(&user.public.wrapped_master_key))
-            .and_then(|encoder| encoder.u64(user.private.generation))
-            .and_then(|encoder| encoder.bytes(&user.private.salt))
-            .and_then(|encoder| encoder.bytes(&user.private.nonce))
-            .and_then(|encoder| encoder.bytes(&user.private.wrapped_master_key))
-            .map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
+fn header_fields(legacy: bool, user: bool) -> u64 {
+    match (legacy, user) {
+        (_, false) => 16,
+        (true, true) => 24,
+        (false, true) => 26,
     }
-    Ok(encoded)
+}
+
+fn encode_header(header: &Header) -> Result<Vec<u8>, Error> {
+    encode_header_version(header, false)
+}
+
+fn encode_header_version(header: &Header, legacy: bool) -> Result<Vec<u8>, Error> {
+    let mut encoder = Encoder::new(Vec::new());
+    let mut encode = || -> Result<(), minicbor::encode::Error<std::convert::Infallible>> {
+        encoder
+            .array(header_fields(legacy, header.user.is_some()))?
+            .str(HEADER_SCHEMA)?
+            .u64(if legacy {
+                LEGACY_HEADER_VERSION
+            } else {
+                HEADER_FORMAT_VERSION
+            })?
+            .u64(header.generation)?;
+        if legacy {
+            encoder.str(KDF_NAME)?.u32(KDF_ITERATIONS)?;
+        }
+        encoder.str(AEAD_NAME)?.bytes(&header.label)?;
+        for wrapper in [&header.discovery_public, &header.so_public] {
+            encode_wrapper(&mut encoder, wrapper, legacy)?;
+        }
+        encoder.bool(header.user.is_some())?;
+        if let Some(user) = &header.user {
+            for wrapper in [&user.public, &user.private] {
+                encode_wrapper(&mut encoder, wrapper, legacy)?;
+            }
+        }
+        Ok(())
+    };
+    encode().map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
+    Ok(encoder.into_writer())
+}
+
+fn encode_wrapper(
+    encoder: &mut Encoder<Vec<u8>>,
+    wrapper: &WrappedMasterKey,
+    legacy: bool,
+) -> Result<(), minicbor::encode::Error<std::convert::Infallible>> {
+    encoder.u64(wrapper.generation)?;
+    if !legacy {
+        match wrapper.kdf {
+            WrappingKdf::Legacy => {
+                encoder.array(2)?.str(KDF_NAME)?.u32(KDF_ITERATIONS)?;
+            }
+            WrappingKdf::Scrypt { log_n } => {
+                encoder
+                    .array(4)?
+                    .str("scrypt")?
+                    .u8(log_n)?
+                    .u32(SCRYPT_R)?
+                    .u32(SCRYPT_P)?;
+            }
+        }
+    }
+    encoder
+        .bytes(&wrapper.salt)?
+        .bytes(&wrapper.nonce)?
+        .bytes(&wrapper.wrapped_master_key)?;
+    Ok(())
 }
 
 fn encode_record(
@@ -3245,12 +3401,108 @@ mod tests {
     }
 
     #[test]
+    fn new_headers_bound_scrypt_before_derivation() {
+        let directory = TestDirectory::new();
+        let store = open_store("scrypt", directory.0.clone());
+        store.init_token(b"long enough", [0; 32]).unwrap();
+        let (_, bytes) = store.read_current_header().unwrap().unwrap();
+        for end in 0..bytes.len() {
+            assert!(decode_header(&bytes[..end]).is_err());
+        }
+        let header = decode_header(&bytes).unwrap();
+        assert_eq!(header.so_public.kdf, CURRENT_KDF);
+        assert_eq!(header.discovery_public.kdf, CURRENT_KDF);
+        let prefix = b"scrypt";
+        let offset = bytes
+            .windows(prefix.len())
+            .position(|w| w == prefix)
+            .unwrap()
+            + prefix.len();
+        assert_eq!(&bytes[offset..offset + 3], &[15, 8, 3]);
+        for (field, bad) in [(0, 14), (0, 17), (1, 7), (1, 9), (2, 2), (2, 4)] {
+            let mut corrupt = bytes.clone();
+            corrupt[offset + field] = bad;
+            assert!(
+                matches!(decode_header(&corrupt), Err(Error::Generic(rv)) if rv == CKR_DATA_INVALID as crate::CK_RV)
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_wrappers_migrate_only_after_their_role_authenticates() {
+        let directory = TestDirectory::new();
+        let store = open_store("legacy", directory.0.clone());
+        let user = b"original user pin";
+        let so = b"original so pin";
+        let discovery = b"original discovery pin";
+        let legacy = |role: PinRole, pin: &[u8], key: u8| {
+            let salt = [key; SALT_LENGTH];
+            let nonce = [role as u8; NONCE_LENGTH];
+            let kdf = WrappingKdf::Legacy;
+            let derived = derive_wrapping_key(kdf, pin, &salt).unwrap();
+            let wrapped_master_key = encrypt(
+                derived.as_ref(),
+                &nonce,
+                &header_aad("legacy", role, 1, kdf),
+                &[key; 32],
+            )
+            .unwrap();
+            WrappedMasterKey {
+                generation: 1,
+                kdf,
+                salt,
+                nonce,
+                wrapped_master_key,
+            }
+        };
+        let header = Header {
+            generation: 1,
+            label: [0; 32],
+            discovery_public: legacy(PinRole::DiscoveryPublic, discovery, 1),
+            so_public: legacy(PinRole::SoPublic, so, 1),
+            user: Some(UserWrappedMasterKeys {
+                public: legacy(PinRole::UserPublic, user, 1),
+                private: legacy(PinRole::UserPrivate, user, 2),
+            }),
+        };
+        let original = encode_header_version(&header, true).unwrap();
+        store.publish_header(1, &original).unwrap();
+        assert!(
+            matches!(store.login(b"invalid pin"),Err(Error::Generic(rv)) if rv == CKR_PIN_INCORRECT as crate::CK_RV)
+        );
+        assert_eq!(store.read_current_header().unwrap().unwrap().1, original);
+        let (public, private) = store.login(user).unwrap();
+        assert_eq!(*public, [1; 32]);
+        assert_eq!(*private, [2; 32]);
+        assert!(!store.root.join(header_filename(1)).exists());
+        let current = || decode_header(&store.read_current_header().unwrap().unwrap().1).unwrap();
+        assert_eq!(current().generation, 2);
+        assert_eq!(current().user.unwrap().private.kdf, CURRENT_KDF);
+        assert_eq!(current().so_public.kdf, WrappingKdf::Legacy);
+        store.change_so_pin(so, b"new so pin").unwrap();
+        assert_eq!(current().generation, 3);
+        assert_eq!(current().so_public.kdf, CURRENT_KDF);
+        assert_eq!(*store.login_so(b"new so pin").unwrap(), [1; 32]);
+        let provider = SoftwarePublicStorageProvider::open(
+            "legacy".into(),
+            directory.0.clone(),
+            Some(discovery.to_vec()),
+            Rc::new(RefCell::new(None)),
+        )
+        .unwrap();
+        assert_eq!(*provider.public_key().unwrap(), [1; 32]);
+        assert_eq!(current().discovery_public.kdf, CURRENT_KDF);
+        assert_eq!(*store.login(user).unwrap().1, [2; 32]);
+        assert_eq!(current().generation, 4);
+    }
+
+    #[test]
     fn headers_require_the_current_kdf_iteration_count() {
         let mut encoded = Vec::new();
         Encoder::new(&mut encoded)
             .array(16)
             .and_then(|encoder| encoder.str(HEADER_SCHEMA))
-            .and_then(|encoder| encoder.u64(HEADER_FORMAT_VERSION))
+            .and_then(|encoder| encoder.u64(LEGACY_HEADER_VERSION))
             .and_then(|encoder| encoder.u64(1))
             .and_then(|encoder| encoder.str(KDF_NAME))
             .and_then(|encoder| encoder.u32(600_000))

@@ -75,8 +75,9 @@ objects. `C_SetPIN` preserves login: SO rewraps only the public key, while USER
 rewraps both keys. It never rewrites object records.
 
 Pre-login discovery is configured through each `software.slots` entry's
-`discovery_pin` in the JSON initialization configuration. Discovery is read-only and unwraps
-only the public key. Without it, logout returns to profile objects only; with
+`discovery_pin` in the JSON initialization configuration. Discovery grants read-only object
+access and unwraps only the public master key. The first successful use
+of a legacy discovery credential also migrates its header wrapper. Without it, logout returns to profile objects only; with
 it, logout restores the encrypted public-object view. The credential must be
 configured when `C_InitToken` creates the token. Changing or adding it later
 cannot unwrap that token's public master key; reinitialize the token to adopt
@@ -184,8 +185,10 @@ storage. Logout releases private token payloads; the encrypted records remain.
 Persistent private records use envelope encryption. A PIN is not applied
 independently to every PKCS #8 key:
 
-- PBKDF2-HMAC-SHA-256 with 10,000 iterations and independent salts derives
-  discovery, SO, and USER wrapping keys.
+- Version 4 uses scrypt with an independent random salt per wrapper. New
+  wrappers use `N=32768`, `r=8`, `p=3` and a 32-byte key. Each wrapper
+  records its own KDF and parameters. Only `log2(N)=15` or `16` with
+  `r=8` and `p=3` are accepted for scrypt. Checks precede key derivation.
 - AES-256-GCM wraps independent random public and private master keys. SO and
   discovery have only public wrappers; USER has both.
 - Public provider records and private records use fresh AES-256-GCM nonces
@@ -196,6 +199,35 @@ independently to every PKCS #8 key:
 
 Headers and record envelopes are strict canonical CBOR with explicit schema,
 version, KDF, AEAD, and parameter identifiers.
+
+### Header migration and PIN security
+
+Upgrade every reader before opening a shared store. Readers limited to
+version 3 cannot open version 4. Legacy wrappers use PBKDF2-HMAC-SHA-256
+with exactly 10,000 iterations. Successful SO or USER authentication, a
+PIN change, or use of the configured discovery PIN upgrades that role's
+legacy wrappers with fresh salts and nonces. USER unlocks both realms.
+Publication is atomic and requires a writable store. Authentication failure
+leaves the header unchanged. A version-4 header may carry older generations'
+legacy wrappers until their own credentials are used. An unused discovery
+wrapper can remain in this state indefinitely.
+
+The scrypt working array is about 32 MiB at the default. On an Apple M5 Pro,
+five single-derivation runs with optimized dependencies had a median of
+104 ms at the default and 222 ms at `N=65536`. A regular USER login performs
+two sequential derivations. Migration adds the cost of rewrapping. These
+figures do not measure iOS or Raspberry Pi performance. There is no online
+retry limit or additional delay. Use high-entropy credentials and restrict
+access to the store and its backups.
+
+**Changing a PIN or upgrading the KDF preserves the master keys.** Someone
+with a copied header and its old PIN can still decrypt records in the
+corresponding realms, including records written after that change. Removing
+old generations from the live directory cannot revoke snapshots or prevent
+rollback. If a master key may be compromised, provision an independent token
+and replace affected credentials. There is no in-place master-key rotation.
+
+### Encrypted records
 
 Version-5 private-record plaintext is canonical CBOR `[unique_id, payload]`,
 where `unique_id` is text and `payload` is a byte string. The envelope version
@@ -217,8 +249,7 @@ Version-4 encrypted envelopes are authenticated with their original
 version-bound associated data and retain the historical `software-private-`
 identity derived from the ciphertext record's SHA3-256 digest. Version-1 private
 data payloads use that outer encrypted-record identity. The next explicit
-update writes version 5 and embeds the same identity. Reads never rewrite
-storage. Unknown versions, malformed records, empty explicit identities, and
+update writes version 5 and embeds the same identity. Reading a record never rewrites it. Unknown versions, malformed records, empty explicit identities, and
 failed authenticated decryption remain errors; there is no automatic reset.
 
 The private attribute preserves labels outside PKCS #9's BMPString range.
