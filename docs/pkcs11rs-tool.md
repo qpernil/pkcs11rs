@@ -71,7 +71,7 @@ signing requirements. No Windows password/PIN prompt or software fallback is
 provided. See [Windows CNG store](platform.md#windows-cng-store) for native
 access policy, capability requirements, and the hardware qualification test.
 Linux currently returns an explicit unsupported error, even if `tpm2-tss` is
-installed. See [the Linux TPM2/ESAPI plan](linux-tpm2-plan.md).
+installed. See [the Linux TPM2/ESAPI plan](proposals/linux-tpm2-plan.md).
 
 ## Certificate bundles
 

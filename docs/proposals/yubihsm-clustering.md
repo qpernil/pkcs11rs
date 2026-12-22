@@ -1,5 +1,7 @@
 # YubiHSM cluster-backed slot design
 
+**Status** — Proposed.
+
 Hostnames and device/account identifiers below are illustrative; replace them with your own configured values.
 
 ## Status

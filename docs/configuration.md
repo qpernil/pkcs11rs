@@ -318,7 +318,7 @@ lookup.
 
 Native platform credentials are implemented on macOS, iOS, and Windows.
 Enabling this slot on Linux returns `CKR_FUNCTION_NOT_SUPPORTED`; see
-[the proposed Linux TPM2 backend](linux-tpm2-plan.md).
+[the proposed Linux TPM2 backend](proposals/linux-tpm2-plan.md).
 
 ## Environment mapping
 

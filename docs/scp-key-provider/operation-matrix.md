@@ -1,6 +1,6 @@
 # SCP client key-provider contract
 
-This is the operation contract for the [implementation plan](README.md), traced
+This is the operation contract for the [SCP derivation provider](README.md), traced
 against the existing SCP client. Common composition mechanisms are implemented
 as described below. Direct YubiHSM symmetric/asymmetric
 derivation uses `Pkcs11Auth` over the Rust handlers shared with the C API;

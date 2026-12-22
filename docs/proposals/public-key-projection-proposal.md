@@ -1,5 +1,7 @@
 # Public-key projection from a private-key object
 
+**Status** — Proposed.
+
 ## Status of this document
 
 This document is an initial discussion draft for a possible addition to the
@@ -7,32 +9,7 @@ PKCS #11 specification. Names and numeric assignments are provisional. The
 proposal has not been submitted to or adopted by the OASIS PKCS 11 Technical
 Committee.
 
-pkcs11rs includes a vendor-defined reference implementation named
-`CKM_PKCS11RS_PROJECT_PUBLIC_KEY`. It creates provider-backed session objects
-for all supported backends and accepts `CKA_TOKEN=true` when the slot has a
-writable token provider. YubiHSM supplies a native provider that retains the
-public object in pkcs11rs-owned canonical metadata on the device. It supports
-software RSA, Weierstrass EC, Edwards, and Montgomery private keys in named
-software slots and PIV, OpenPGP, YubiHSM, resident-FIDO, and previewSign private
-objects when their backend metadata contains a validated RSA, EC, Edwards, or
-Montgomery public component. RSA encryption and
-RSA, ECDSA, and EdDSA verification execute in software on the projected
-object. Native public objects and provider-restored objects are normalized
-through the same canonical projected-key backing before those operations, so
-the cryptographic paths do not depend on backend-specific public-object
-variants. Tests cover RSA projection, encryption, and verification; FIDO P-256
-projection and verification of a genuine mock GetAssertion signature;
-previewSign export, destruction, strict restoration, projection, signing, and
-PKCS #11 verification;
-matching and conflicting intrinsic attributes; non-private bases; unavailable
-token storage; session cleanup; generic token creation, refresh, update, and
-destruction; and YubiHSM token creation, rediscovery, material validation, and
-independent destruction.
-
-Named software slots produce session projections by default. When
-`PKCS11RS_TOKEN_STORAGE` is configured, an explicit `CKA_TOKEN=CK_TRUE`
-projection uses the provider scoped by the configured software-token name.
-This stores only the public object, never its private base.
+See the [vendor extension](../extensions.md#public-key-projection) for the implementation in pkcs11rs.
 
 The key words **MUST**, **MUST NOT**, **REQUIRED**, **SHALL**, **SHALL NOT**,
 **SHOULD**, **SHOULD NOT**, **RECOMMENDED**, **NOT RECOMMENDED**, **MAY**, and

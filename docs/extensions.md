@@ -74,7 +74,7 @@ two-call attribute-buffer semantics.
 
 The header declares the pkcs11rs vendor range and the identifiers used by:
 
-- [public-key projection](public-key-projection-proposal.md), through
+- [public-key projection](#public-key-projection), through
   `CKM_PKCS11RS_PROJECT_PUBLIC_KEY`;
 - [OATH](oath.md), through `CKM_PKCS11RS_TOTP`, `CKK_PKCS11RS_TOTP`,
   `CKM_PKCS11RS_HOTP`, `CKK_PKCS11RS_HOTP`, and the OATH hash and touch-policy
@@ -109,6 +109,26 @@ vendor-defined PKCS #11 profile.
 Mechanism presence and flags must still be discovered per slot with
 `C_GetMechanismList` and `C_GetMechanismInfo`; inclusion in the header does not
 promise that every backend, device, key, or firmware supports an identifier.
+
+### Public-key projection
+
+Use `C_DeriveKey` with `CKM_PKCS11RS_PROJECT_PUBLIC_KEY` to create a public
+object from a private key with a validated public component. The projection
+has its own handle and lifetime. Named software slots support RSA,
+Weierstrass EC, Edwards, and Montgomery keys. PIV, OpenPGP, YubiHSM, resident
+FIDO, and previewSign keys require backend metadata containing the public
+component. Native and restored public objects share the same representation
+for software RSA encryption and RSA, ECDSA, and EdDSA verification.
+
+By default the projection lasts for the session. `CKA_TOKEN=CK_TRUE` requires
+a writable token provider. Named software slots use the store selected by
+`PKCS11RS_TOKEN_STORAGE`, scoped to the configured token name. YubiHSM stores
+the public object in pkcs11rs-owned canonical metadata on the device. Both
+providers persist only the public object. Destroying it leaves the private
+key intact.
+
+The [proposed standard mechanism](proposals/public-key-projection-proposal.md)
+has provisional identifiers and semantics.
 
 ## Administrative functions
 

@@ -1,5 +1,7 @@
 # Linux TPM2 platform credential plan
 
+**Status** — Proposed.
+
 ## Status and scope
 
 This is a proposed backend, not implemented Linux support. The current
@@ -243,7 +245,7 @@ Define the initial key and parent authorization policy explicitly. Do not cache
 Linux passwords, TPM authorization values, or reusable PINs to make reopening
 convenient. Any retention exception requires explicit opt-in and the scope,
 lifetime, cleanup, and tests specified by
-[the authentication secret policy](authentication-secrets.md).
+[the authentication secret policy](../authentication-secrets.md).
 
 Serialize ESAPI operations with safe context ownership compatible with the
 existing `Send + Sync` credential traits. Credential objects should retain
@@ -281,6 +283,6 @@ Qualification should cover:
   automatic selectors, public discovery, and encrypted channel operations.
 
 Simulator CI does not qualify a hardware model. Record device-specific results
-and limitations in [the platform documentation](platform.md) only after they
+and limitations in [the platform documentation](../platform.md) only after they
 are verified. Associated certificate discovery can initially return no
 certificates; a Linux certificate-store contract requires separate definition.

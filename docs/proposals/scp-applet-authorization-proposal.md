@@ -1,5 +1,7 @@
 # SCP requirements and applet key authorization
 
+**Status** — Proposed.
+
 ## Status and purpose
 
 This is a firmware and virtual-device design proposal. The policy fields,
@@ -27,8 +29,8 @@ Ordinary `C_Login`, and `C_LoginUser` with an empty username, use configured
 credentials; a nonempty username can select a provider credential. Applet PIN
 verification remains separate. Public discovery does not establish SCP. These
 are host policies and do not prevent another client using plaintext where the
-device permits it. See [CCID login](ccid.md#login-selected-secure-channels) and
-[SCP11 configuration](scp11.md).
+device permits it. See [CCID login](../ccid.md#login-selected-secure-channels) and
+[SCP11 configuration](../scp11.md).
 
 The USB virtual YubiKey and embedded virtual YubiKeys use the same
 `virtual-yubikey-core`. Its common APDU router unwraps SCP before dispatching to
@@ -333,7 +335,7 @@ proof and a fresh policy check. It must not restore ordinary applet PIN
 authorization or consume a retained PIN. Per-operation authentication and touch
 remain per-operation unless an explicit new policy changes their semantics.
 Keep session keys in zeroizing storage and follow the existing
-[authentication secret retention policy](authentication-secrets.md).
+[authentication secret retention policy](../authentication-secrets.md).
 
 SCP11c uses a static card key and supports offline scripting. Do not assume that
 its successful establishment implies live user interaction, card-side forward
@@ -375,7 +377,7 @@ different storage objects. Physical 5.7.4 qualification suggests a shared
 three-credential-entry budget; certificate data has separate storage limits.
 SCP11a card key + OCE trust key + SCP11b card key is a candidate layout when
 SCP03 is removed, but that exact physical layout has not been qualified.
-See [provisioning results](scp11.md#issuer-sd-key-provisioning). Policy records
+See [provisioning results](../scp11.md#issuer-sd-key-provisioning). Policy records
 should add metadata rather than consume additional cryptographic key slots.
 
 ### Reset behavior

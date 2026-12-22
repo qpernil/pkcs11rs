@@ -17,7 +17,7 @@ credentials as SCP11a, with the SCP11c key referenced by KID `0x15`.
 The Issuer SD is used separately for Secure Domain management.
 
 For a proposed device-enforced channel requirement and per-key authorization
-model, see [SCP requirements and applet key authorization](scp-applet-authorization-proposal.md).
+model, see [SCP requirements and applet key authorization](proposals/scp-applet-authorization-proposal.md).
 Those policies require firmware support and are not implemented configuration.
 
 SCP11b authenticates the card to the host. On a stock YubiKey with firmware

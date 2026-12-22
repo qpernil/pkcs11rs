@@ -24,7 +24,7 @@ The proposed TPM2/ESAPI backend uses random child keys persisted in TPM NVM,
 with public management records and no retained wrapped private-key copies.
 Its deletion boundaries, native-library requirements, authorization policy,
 simulator tests, and hardware qualification are described in
-[the Linux TPM2 plan](linux-tpm2-plan.md). Installing the TPM stack does not
+[the Linux TPM2 plan](proposals/linux-tpm2-plan.md). Installing the TPM stack does not
 enable the current platform slot or change its unsupported result.
 
 ## Windows CNG store

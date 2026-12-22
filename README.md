@@ -136,7 +136,7 @@ software mechanism list for session keys.
   [YubiHSM objects and mechanisms](docs/yubihsm-auth.md#slot-layout).
 - Public-key projection can recover an independent public object from a private
   key, including persistent YubiHSM public objects. See the
-  [public-key projection proposal](docs/public-key-projection-proposal.md).
+  [public-key projection extension](docs/extensions.md#public-key-projection).
 - Protected prefixed ECDH keeps the reusable static agreement inside the key
   provider while producing session-specific KDF output. See
   [protected prefixed ECDH](docs/prefixed-ecdh-derive.md).
@@ -144,10 +144,6 @@ software mechanism list for session keys.
   trust, allowing both the network service and the HSM itself to be
   authenticated. See
   [YubiHSM device trust](docs/yubihsm-auth.md#asymmetric-device-key-trust).
-- A proposed [YubiHSM cluster-backed slot](docs/yubihsm-clustering.md) can
-  present explicitly configured compatible HSMs as one logical token while
-  retaining an end-to-end secure session to each selected member. Unclaimed
-  discovered devices remain ordinary direct slots.
 
 ### Platform-protected login
 
@@ -168,7 +164,7 @@ software mechanism list for session keys.
   [Windows CNG store](docs/platform.md#windows-cng-store) for requirements and
   hardware qualification.
 - Linux has no native platform-credential backend. See the proposed
-  [Linux TPM2/ESAPI backend](docs/linux-tpm2-plan.md) for its scope and
+  [Linux TPM2/ESAPI backend](docs/proposals/linux-tpm2-plan.md) for its scope and
   requirements on PCs and Raspberry Pi devices.
 
 ### Software tokens and shared crypto core
@@ -229,8 +225,8 @@ with recoverable public metadata can produce an independent public session
 object for ordinary software verification or RSA encryption. YubiHSM private
 keys can additionally produce persistent public token objects backed by
 pkcs11rs-owned canonical metadata. See the
-[public-key projection proposal](docs/public-key-projection-proposal.md) for
-the proposed standard semantics and current implementation boundary. YubiHSM
+[public-key projection extension](docs/extensions.md#public-key-projection)
+for supported keys and storage requirements. YubiHSM
 RSA wrap keys add an explicit native-public-wrap case; its complete
 `C_GenerateKeyPair`, `C_CreateObject`, and `C_DeriveKey` template matrices are
 documented under [RSA public wrap keys](docs/yubihsm-auth.md#rsa-public-wrap-keys).
@@ -1030,14 +1026,22 @@ Detailed configuration:
 - [OpenPGP backend](docs/openpgp.md)
 - [SCP03](docs/scp03.md)
 - [SCP11a, SCP11b, and SCP11c](docs/scp11.md)
-- [SCP requirements and applet key authorization proposal](docs/scp-applet-authorization-proposal.md)
 - [Internal architecture and object graph](docs/architecture.md)
 - [Certificate-bundle authoring and validation](docs/pkcs11rs-tool.md)
 - [Binary object formats](docs/formats.md)
 - [Content-addressed CBOR storage boundary](docs/storage.md)
 - [FIDO2 and previewSign](docs/fido2.md)
 - [previewSign persistence and wire format](docs/preview-sign.md)
-- [Public-key projection proposal and implementation boundary](docs/public-key-projection-proposal.md)
+- [Public-key projection](docs/extensions.md#public-key-projection)
+
+### Proposals
+
+- [Provider implementation proposals](docs/proposals/provider-follow-up.md)
+- [External PKCS #11 authentication sources](docs/proposals/external-pkcs11-sources.md)
+- [Linux TPM2 platform credentials](docs/proposals/linux-tpm2-plan.md)
+- [Standardizing public-key projection](docs/proposals/public-key-projection-proposal.md)
+- [SCP requirements and applet key authorization](docs/proposals/scp-applet-authorization-proposal.md)
+- [YubiHSM clustering](docs/proposals/yubihsm-clustering.md)
 
 ## Diagnostics
 
