@@ -20,6 +20,8 @@ fn parameter<T>(mechanism: &CK_MECHANISM) -> Result<&T, Error> {
     if mechanism.ulParameterLen as usize != std::mem::size_of::<T>() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     unsafe { _as_ref(mechanism.pParameter.cast::<T>()) }
         .map_err(|_| CKR_MECHANISM_PARAM_INVALID.into())
 }
@@ -32,6 +34,8 @@ fn parse(mechanism: &CK_MECHANISM) -> Result<Operation<'_>, Error> {
         x if x == CKM_CONCATENATE_BASE_AND_DATA as CK_MECHANISM_TYPE => {
             let data = parameter::<CK_KEY_DERIVATION_STRING_DATA>(mechanism)?;
             Operation::AppendData(
+                // SAFETY: The caller keeps data.pData readable for its declared length until
+                // this operation returns.
                 unsafe { from_raw_parts(data.pData.cast_const(), data.ulLen as usize) }
                     .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?,
             )
@@ -49,17 +53,15 @@ fn parse(mechanism: &CK_MECHANISM) -> Result<Operation<'_>, Error> {
     })
 }
 
-pub(super) fn derive(
+pub(super) fn derive<'a>(
     session: CK_SESSION_HANDLE,
     mechanism: &CK_MECHANISM,
     base_handle: CK_OBJECT_HANDLE,
-    template: CK_ATTRIBUTE_PTR,
-    count: CK_ULONG,
+    read_template: impl FnOnce() -> Result<&'a [CK_ATTRIBUTE], Error>,
     output: &mut CK_OBJECT_HANDLE,
 ) -> Result<(), Error> {
     let operation = parse(mechanism)?;
-    let template = unsafe { from_raw_parts(template, count as usize) }?;
-    validate_mutation_template(template)?;
+    let template = read_template()?;
     with_session_context_mut(session, |ctx| {
         let (slot, flags, logged_in) = ctx.session_details(session)?;
         require_slot_mechanism(ctx, slot, mechanism.mechanism, CKF_DERIVE as CK_FLAGS)?;

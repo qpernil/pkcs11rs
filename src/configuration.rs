@@ -340,6 +340,9 @@ impl JsonConfiguration {
         Ok(Some(configuration))
     }
 
+    /// # Safety
+    /// Except for NULL and rejected integer sentinels, the pointer must be
+    /// readable and immutable up to the first NUL or the scan limit.
     pub(crate) unsafe fn from_reserved(
         reserved: *mut std::ffi::c_void,
     ) -> Result<ReservedConfiguration, Error> {
@@ -354,6 +357,8 @@ impl JsonConfiguration {
         let pointer = reserved.cast::<c_char>().cast::<u8>();
         let mut length = None;
         for offset in 0..MAX_CONFIGURATION_STRING_BYTES {
+            // SAFETY: The reserved C string is readable through its terminator and the scan
+            // stops at the first NUL.
             if unsafe { pointer.add(offset).read() } == 0 {
                 length = Some(offset);
                 break;
@@ -365,6 +370,8 @@ impl JsonConfiguration {
         if length == 0 {
             return Ok(ReservedConfiguration::Empty);
         }
+        // SAFETY: The scan read this entire prefix and the caller keeps the configuration
+        // unchanged.
         let encoded = unsafe { std::slice::from_raw_parts(pointer, length) };
         let encoded = std::str::from_utf8(encoded).map_err(|_| CKR_ARGUMENTS_BAD)?;
         if encoded.trim().is_empty() {
@@ -1496,30 +1503,37 @@ mod tests {
         );
     }
 
+    fn parse_reserved(bytes: &[u8]) -> Result<ReservedConfiguration, Error> {
+        assert!(bytes.len() >= MAX_CONFIGURATION_STRING_BYTES || bytes.contains(&0));
+        // SAFETY: the assertion bounds the scan within this borrowed input.
+        // The C argument is mutable by convention but from_reserved only reads it.
+        unsafe { JsonConfiguration::from_reserved(bytes.as_ptr().cast_mut().cast()) }
+    }
+
     #[test]
     fn bounded_reserved_string_distinguishes_empty_opaque_and_json_values() {
         assert!(matches!(
+            // SAFETY: NULL is handled before the string scan.
             unsafe { JsonConfiguration::from_reserved(std::ptr::null_mut()) }.unwrap(),
             ReservedConfiguration::Empty
         ));
-        let mut empty = [0u8];
         assert!(matches!(
-            unsafe { JsonConfiguration::from_reserved(empty.as_mut_ptr().cast()) }.unwrap(),
+            parse_reserved(b"\0").unwrap(),
             ReservedConfiguration::Empty
         ));
-        let mut opaque = b"provider-specific init args\0".to_vec();
         assert!(matches!(
-            unsafe { JsonConfiguration::from_reserved(opaque.as_mut_ptr().cast()) }.unwrap(),
+            parse_reserved(b"provider-specific init args\0").unwrap(),
             ReservedConfiguration::Opaque
         ));
-        let mut invalid = b"{not json\0".to_vec();
-        assert!(unsafe { JsonConfiguration::from_reserved(invalid.as_mut_ptr().cast()) }.is_err());
+        assert!(parse_reserved(b"{not json\0").is_err());
     }
 
     #[test]
     fn reserved_integer_sentinels_are_rejected_without_dereferencing() {
         for address in 1..=255 {
             assert!(matches!(
+                // SAFETY: This sentinel is handled before the string scan and is never
+                // dereferenced.
                 unsafe { JsonConfiguration::from_reserved(std::ptr::without_provenance_mut(address)) },
                 Err(Error::Generic(rv)) if rv == CKR_ARGUMENTS_BAD as crate::CK_RV
             ));
@@ -1528,7 +1542,7 @@ mod tests {
 
     #[test]
     fn unterminated_bounded_string_is_rejected() {
-        let mut encoded = vec![b'x'; MAX_CONFIGURATION_STRING_BYTES];
-        assert!(unsafe { JsonConfiguration::from_reserved(encoded.as_mut_ptr().cast()) }.is_err());
+        let encoded = vec![b'x'; MAX_CONFIGURATION_STRING_BYTES];
+        assert!(parse_reserved(&encoded).is_err());
     }
 }

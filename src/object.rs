@@ -2854,6 +2854,8 @@ pub(crate) fn read_attribute_value(attribute: &CK_ATTRIBUTE) -> Result<Vec<u8>, 
     let value = if attribute.ulValueLen == 0 {
         &[]
     } else {
+        // SAFETY: The caller keeps attribute.pValue readable for its declared length until this
+        // operation returns.
         unsafe {
             slice::from_raw_parts(attribute.pValue as *const u8, attribute.ulValueLen as usize)
         }
@@ -3037,6 +3039,8 @@ fn read_policy_template_attribute(attribute: &CK_ATTRIBUTE) -> Result<KeyAttribu
 }
 
 fn read_policy_value(attribute: &CK_ATTRIBUTE) -> Result<Vec<u8>, CK_RV> {
+    // SAFETY: The caller keeps attribute.pValue readable for its declared length until this
+    // operation returns.
     let value = unsafe {
         crate::from_raw_parts(
             attribute.pValue.cast::<u8>().cast_const(),
@@ -3077,6 +3081,8 @@ fn read_policy_template(attribute: &CK_ATTRIBUTE, depth: usize) -> Result<KeyAtt
     if count > 256 {
         return Err(CKR_ATTRIBUTE_VALUE_INVALID as CK_RV);
     }
+    // SAFETY: The caller keeps attribute.pValue readable for its declared length until this
+    // operation returns.
     let nested = unsafe { crate::from_raw_parts(attribute.pValue.cast::<CK_ATTRIBUTE>(), count) }
         .map_err(CK_RV::from)?;
     read_semantic_template_at_depth(nested, depth)

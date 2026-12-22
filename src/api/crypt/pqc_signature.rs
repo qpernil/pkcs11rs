@@ -55,6 +55,8 @@ fn context_parameters(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe {
         _as_ref(mechanism.pParameter.cast::<CK_SIGN_ADDITIONAL_CONTEXT>())
             .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
@@ -78,6 +80,8 @@ fn parse_context(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The caller keeps parameters.pContext readable for its declared length until this
+    // operation returns.
     let context = unsafe {
         from_raw_parts(parameters.pContext, parameters.ulContextLen as usize)
             .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
@@ -109,6 +113,8 @@ fn prehash_parameters(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let p = unsafe {
         _as_ref(
             mechanism

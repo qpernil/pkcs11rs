@@ -1345,6 +1345,7 @@ pub fn software_rsa_round_trips_every_supported_signature_form() {
         if crate::piv_is_pss_mechanism(mechanism.mechanism) {
             // A round trip alone would also pass if both sides ignored the
             // parameters. Changing either parameter must invalidate the signature.
+            // SAFETY: The test mechanism points to a live, aligned PSS parameter record.
             let original = unsafe { *mechanism.pParameter.cast::<CK_RSA_PKCS_PSS_PARAMS>() };
             for change_salt in [true, false] {
                 let mut changed = original;
@@ -2464,7 +2465,11 @@ fn invalid_output_lengths_terminate_only_the_selected_operation() {
     install_test_session(TEST_SLOT_ID, TEST_SESSION_HANDLE);
     let session = TEST_SESSION_HANDLE;
     let mut storage = [0 as CK_ULONG; 3];
-    let misaligned = unsafe { storage.as_mut_ptr().cast::<u8>().add(1).cast::<CK_ULONG>() };
+    let misaligned = storage
+        .as_mut_ptr()
+        .cast::<u8>()
+        .wrapping_add(1)
+        .cast::<CK_ULONG>();
     assert!(!misaligned.is_aligned());
     let mut data = [0; 256];
     let mut output = [0x5a; 256];

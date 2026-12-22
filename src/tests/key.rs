@@ -1861,6 +1861,46 @@ fn object_ec_point(session: CK_SESSION_HANDLE, object: CK_OBJECT_HANDLE) -> Vec<
     point
 }
 
+#[test]
+fn derive_validates_parameters_before_reading_the_template() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    finalize_for_test();
+    assert_eq!(
+        crate::api::C_Initialize(std::ptr::null_mut()),
+        CKR_OK as CK_RV
+    );
+    install_test_session(TEST_SLOT_ID, TEST_SESSION_HANDLE);
+    let mut handle = 0x1234;
+    for kind in [
+        CKM_SP800_108_COUNTER_KDF as CK_MECHANISM_TYPE,
+        CKM_CONCATENATE_BASE_AND_DATA as CK_MECHANISM_TYPE,
+        CKM_HKDF_DERIVE as CK_MECHANISM_TYPE,
+        CKM_ECDH1_DERIVE as CK_MECHANISM_TYPE,
+        crate::CKM_PKCS11RS_PREFIXED_ECDH_DERIVE,
+    ] {
+        let mut mechanism = CK_MECHANISM {
+            mechanism: kind,
+            pParameter: std::ptr::null_mut(),
+            ulParameterLen: 0,
+        };
+        // Missing parameters and a missing nonempty template are both invalid.
+        assert_eq!(
+            crate::api::C_DeriveKey(
+                TEST_SESSION_HANDLE,
+                &mut mechanism,
+                1,
+                std::ptr::null_mut(),
+                1,
+                &mut handle
+            ),
+            CKR_MECHANISM_PARAM_INVALID as CK_RV,
+            "mechanism {kind:#x}"
+        );
+        assert_eq!(handle, 0x1234);
+    }
+    finalize_for_test();
+}
+
 fn derive_secret(
     session: CK_SESSION_HANDLE,
     private: CK_OBJECT_HANDLE,

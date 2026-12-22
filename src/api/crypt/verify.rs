@@ -64,6 +64,8 @@ fn verify_init_with_signature(
             return Err(CKR_OPERATION_ACTIVE.into());
         }
 
+        // SAFETY: The caller keeps mechanism initialized and immutable for the call. The helper
+        // checks alignment.
         let mechanism = unsafe { _as_ref(mechanism) }?;
         if signature.is_some()
             && mechanism.mechanism != CKM_SLH_DSA as CK_MECHANISM_TYPE
@@ -214,6 +216,8 @@ fn verify_init_with_signature(
             if size as usize != parameter_set.signature_length() {
                 return Err(CKR_SIGNATURE_LEN_RANGE.into());
             }
+            // SAFETY: The caller keeps signature readable for its declared length until this
+            // operation returns.
             Some(unsafe { from_raw_parts(signature, size as usize) }?.to_vec())
         } else {
             None
@@ -311,6 +315,8 @@ fn verify_with_mode(
             ctx.reconcile_login_state(operation.slot_id);
             return Err(CKR_USER_NOT_LOGGED_IN.into());
         }
+        // SAFETY: The caller keeps data readable for its declared length until this operation
+        // returns.
         let data = unsafe { from_raw_parts(data, data_len as usize) }?;
         let mut buffered_data = operation.buffer;
         let mut digest = if let Some(mut state) = operation.prehash_state {
@@ -326,6 +332,8 @@ fn verify_with_mode(
         let data = digest.as_deref().unwrap_or(&buffered_data);
         let signature = match operation.verification_signature.as_deref() {
             Some(signature) => signature,
+            // SAFETY: The caller keeps signature readable for its declared length until this
+            // operation returns.
             None => unsafe { from_raw_parts(signature, signature_len as usize) }?,
         };
         if let Some((_, full_length)) = hmac_key_type_and_length(operation.mechanism) {

@@ -50,6 +50,8 @@ fn digest_init(
         {
             return Err(Error::from(CKR_OPERATION_ACTIVE as CK_RV));
         }
+        // SAFETY: The caller keeps mechanism initialized and immutable for the call. The helper
+        // checks alignment.
         let mechanism = unsafe { _as_ref(mechanism) }?;
         require_slot_mechanism(ctx, slot_id, mechanism.mechanism, CKF_DIGEST as CK_FLAGS)?;
         if !mechanism.pParameter.is_null() || mechanism.ulParameterLen != 0 {
@@ -94,6 +96,8 @@ fn copy_digest(
         .ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
     operation.state.update(data);
     let value = operation.state.finalize();
+    // SAFETY: The capacity check covers the copy into digest. The provider owns the separate
+    // source.
     unsafe {
         ptr::copy_nonoverlapping(value.as_ptr(), digest, value.len());
     }
@@ -137,6 +141,8 @@ ffi_entry_point! {
                     session.digest_operation = None;
                     return Err(CKR_OPERATION_ACTIVE.into());
                 }
+                // SAFETY: The caller keeps data readable for its declared length until this
+                // operation returns.
                 let data = match unsafe { from_raw_parts(data, data_len as usize) } {
                     Ok(data) => data,
                     Err(error) => {
@@ -167,6 +173,8 @@ ffi_entry_point! {
             (session_handle, part, part_len)
         );
         map(with_session_context_mut(session_handle, |ctx| {
+            // SAFETY: The caller keeps part readable for its declared length until this
+            // operation returns.
             let part = match unsafe { from_raw_parts(part, part_len as usize) } {
                 Ok(part) => part,
                 Err(error) => {

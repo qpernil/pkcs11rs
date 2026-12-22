@@ -125,15 +125,29 @@ ffi_entry_point! {
     }
 }
 
+/// # Safety
+/// The handle is exclusive and the counted template remains readable for 'a.
+unsafe fn object_creation_args<'a>(
+    object: CK_OBJECT_HANDLE_PTR,
+    templ: CK_ATTRIBUTE_PTR,
+    count: CK_ULONG,
+) -> Result<(&'a mut CK_OBJECT_HANDLE, &'a [CK_ATTRIBUTE]), Error> {
+    // SAFETY: the caller supplies disjoint storage. The helpers check pointer
+    // alignment and the template bounds before any attributes are inspected.
+    let (handle, template) = unsafe { (as_mut(object)?, from_raw_parts(templ, count as usize)?) };
+    validate_mutation_template(template)?;
+    Ok((handle, template))
+}
+
 pub(crate) fn create_object(
     session_handle: CK_SESSION_HANDLE,
     templ: CK_ATTRIBUTE_PTR,
     count: CK_ULONG,
     object: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let object_handle = unsafe { as_mut(object) }?;
-    let templ = unsafe { from_raw_parts(templ, count as usize) }?;
-    validate_mutation_template(templ)?;
+    // SAFETY: The caller keeps the template readable and the separate
+    // handle slot exclusive until the operation returns.
+    let (object_handle, templ) = unsafe { object_creation_args(object, templ, count)? };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         let class = template_attribute(templ, CKA_CLASS as CK_ATTRIBUTE_TYPE)
@@ -1871,9 +1885,9 @@ pub(crate) fn copy_object(
     count: CK_ULONG,
     new_object: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let new_object_handle = unsafe { as_mut(new_object) }?;
-    let templ = unsafe { from_raw_parts(templ, count as usize) }?;
-    validate_mutation_template(templ)?;
+    // SAFETY: The caller keeps the template readable and the separate
+    // handle slot exclusive until the operation returns.
+    let (new_object_handle, templ) = unsafe { object_creation_args(new_object, templ, count)? };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         let mut copied_object = ctx
@@ -2135,6 +2149,8 @@ fn get_object_size(
     object: CK_OBJECT_HANDLE,
     size: CK_ULONG_PTR,
 ) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to size during this call. The helper checks
+    // null and alignment.
     let size = unsafe { as_mut(size) }?;
     with_session_context(session_handle, |ctx| {
         let (slot_id, _, _) = ctx.session_details(session_handle)?;
@@ -2172,6 +2188,8 @@ pub(crate) fn get_attribute_value(
     templ: CK_ATTRIBUTE_PTR,
     count: CK_ULONG,
 ) -> Result<(), Error> {
+    // SAFETY: The caller reserves exclusive templ storage for this count. The helper checks the
+    // slice bounds.
     let templ = unsafe { _from_raw_parts_mut(templ, count as usize) }?;
     with_session_context(session_handle, |ctx| {
         let (slot_id, _, _) = ctx.session_details(session_handle)?;
@@ -2258,6 +2276,8 @@ fn write_policy_template(
         attribute.ulValueLen = CK_UNAVAILABLE_INFORMATION as CK_ULONG;
         return Err(CKR_BUFFER_TOO_SMALL as CK_RV);
     }
+    // SAFETY: The caller reserves exclusive attribute.pValue.cast::<CK_ATTRIBUTE>() storage for
+    // this count. The helper checks the slice bounds.
     let output = unsafe { _from_raw_parts_mut(attribute.pValue.cast::<CK_ATTRIBUTE>(), count) }
         .map_err(CK_RV::from)?;
     let mut rv = CKR_OK as CK_RV;
@@ -2460,6 +2480,8 @@ fn write_attribute_value(attribute: &mut CK_ATTRIBUTE, value: &[u8]) -> Result<(
         return Err(CKR_BUFFER_TOO_SMALL as CK_RV);
     }
 
+    // SAFETY: The capacity check covers the copy into attribute.pValue. The provider owns the
+    // separate source.
     unsafe {
         ptr::copy_nonoverlapping(value.as_ptr(), attribute.pValue as *mut u8, value.len());
     }
@@ -2516,6 +2538,8 @@ fn set_attribute_value(
     templ: CK_ATTRIBUTE_PTR,
     count: CK_ULONG,
 ) -> Result<(), Error> {
+    // SAFETY: The caller keeps templ readable for its declared length until this operation
+    // returns.
     let templ = unsafe { from_raw_parts(templ, count as usize) }?;
     validate_mutation_template(templ)?;
     with_session_context_mut(session_handle, |ctx| {
@@ -2683,6 +2707,8 @@ pub(crate) fn find_objects_init(
     templ: CK_ATTRIBUTE_PTR,
     count: CK_ULONG,
 ) -> Result<(), Error> {
+    // SAFETY: The caller keeps templ readable for its declared length until this operation
+    // returns.
     let templ = unsafe { from_raw_parts(templ, count as usize) }?;
     let templ: Vec<(CK_ATTRIBUTE_TYPE, Vec<u8>)> = templ
         .iter()
@@ -2776,8 +2802,14 @@ pub(crate) fn find_objects(
     max_object_count: CK_ULONG,
     object_count: CK_ULONG_PTR,
 ) -> Result<(), Error> {
-    let object_count = unsafe { as_mut(object_count) }?;
-    let output = unsafe { _from_raw_parts_mut(object, max_object_count as usize) }?;
+    // SAFETY: The caller reserves distinct, exclusive storage for the
+    // count and up to max_object_count handles for this call.
+    let (object_count, output) = unsafe {
+        (
+            as_mut(object_count)?,
+            _from_raw_parts_mut(object, max_object_count as usize)?,
+        )
+    };
     with_session_context_mut(session_handle, |ctx| {
         *object_count = 0;
         ctx.require_token_objects()?;

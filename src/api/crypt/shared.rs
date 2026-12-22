@@ -7,6 +7,8 @@ pub(super) fn output_length<'a>(
     length: CK_ULONG_PTR,
     operation: CK_FLAGS,
 ) -> Result<&'a mut CK_ULONG, Error> {
+    // SAFETY: The caller grants exclusive access to length during this call. The helper checks
+    // null and alignment.
     match unsafe { as_mut(length) } {
         Ok(length) => Ok(length),
         Err(error) => {
@@ -43,6 +45,8 @@ pub(super) fn signature_update(
         }
         let result = (|| {
             let operation = state.as_mut().ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
+            // SAFETY: The caller keeps part readable for its declared length until this
+            // operation returns.
             let part = unsafe { from_raw_parts(part, part_len as usize) }?;
             if operation.mechanism == CKM_HASH_ML_DSA as CK_MECHANISM_TYPE
                 || operation.mechanism == CKM_HASH_SLH_DSA as CK_MECHANISM_TYPE
@@ -99,6 +103,8 @@ pub(super) fn parse_rsa_pss_parameters(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter.cast::<CK_RSA_PKCS_PSS_PARAMS>()) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     if mechanism.mechanism != CKM_RSA_PKCS_PSS as CK_MECHANISM_TYPE
@@ -124,6 +130,8 @@ pub(crate) fn parse_rsa_oaep_parameters(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_RSA_PKCS_OAEP_PARAMS_PTR) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     if parameters.source != CKZ_DATA_SPECIFIED as CK_RSA_PKCS_OAEP_SOURCE_TYPE {
@@ -132,6 +140,8 @@ pub(crate) fn parse_rsa_oaep_parameters(
     let digest = digest_for_hash_mechanism(parameters.hashAlg)
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     let mgf = parse_mgf(parameters.mgf)?;
+    // SAFETY: The caller keeps parameters.pSourceData readable for its declared length until
+    // this operation returns.
     let label = unsafe {
         from_raw_parts(
             parameters.pSourceData as *const u8,

@@ -17,7 +17,7 @@ macro_rules! constant_name {
     ($value:expr, $type:ty; $($constant:ident),+ $(,)?) => {
         match $value {
             $(candidate if candidate == $constant as $type => {
-                // Each input is a Rust identifier, so its stringified form
+                // SAFETY: Each input is a Rust identifier, so its stringified form
                 // cannot contain an interior NUL. concat! appends the only NUL.
                 Some(unsafe {
                     CStr::from_bytes_with_nul_unchecked(
@@ -458,6 +458,8 @@ mod tests {
 
     fn returned_name(pointer: *const c_char) -> Option<&'static str> {
         (!pointer.is_null())
+            // SAFETY: The name query returns a static NUL-terminated constant for this
+            // recognized value.
             .then(|| unsafe { CStr::from_ptr(pointer) })
             .and_then(|name| name.to_str().ok())
     }

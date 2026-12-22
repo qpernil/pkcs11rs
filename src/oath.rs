@@ -427,6 +427,8 @@ fn parameters(m: &CK_MECHANISM) -> Result<Option<u64>, Error> {
     if m.ulParameterLen as usize != std::mem::size_of::<CK_OTP_PARAMS>() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The caller supplies the declared OTP record array. Read the bounded entry without
+    // assuming alignment.
     let p = unsafe { ptr::read_unaligned(m.pParameter.cast::<CK_OTP_PARAMS>()) };
     if p.ulCount > 16 || (p.pParams.is_null() && p.ulCount != 0) {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
@@ -434,6 +436,8 @@ fn parameters(m: &CK_MECHANISM) -> Result<Option<u64>, Error> {
     let mut seen = HashSet::new();
     let mut time = None;
     for index in 0..p.ulCount as usize {
+        // SAFETY: The caller supplies the declared OTP record array. Read the bounded entry
+        // without assuming alignment.
         let p = unsafe { ptr::read_unaligned(p.pParams.add(index)) };
         if !seen.insert(p.type_) {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
@@ -450,6 +454,8 @@ fn parameters(m: &CK_MECHANISM) -> Result<Option<u64>, Error> {
         if p.pValue.is_null() {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
+        // SAFETY: The caller keeps p.pValue readable for its declared length until this
+        // operation returns.
         let bytes = unsafe { from_raw_parts(p.pValue.cast::<u8>(), p.ulValueLen as usize) }
             .map_err(|_| CKR_MECHANISM_PARAM_INVALID)?;
         match p.type_ {
@@ -596,6 +602,8 @@ pub(crate) fn sign(
     }
     let result = ctx.slot.oath_calculate(c, op.oath_time);
     let result = result?;
+    // SAFETY: The checked capacity covers both packed records and the OTP value. The result has
+    // separate storage.
     unsafe {
         let param = output
             .add(std::mem::size_of::<CK_OTP_SIGNATURE_INFO>())

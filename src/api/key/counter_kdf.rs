@@ -5,6 +5,8 @@ fn parameter<T: Copy>(pointer: CK_VOID_PTR, length: CK_ULONG) -> Result<T, Error
     if length as usize != std::mem::size_of::<T>() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The caller keeps pointer initialized and immutable for the call. The helper checks
+    // alignment.
     unsafe { _as_ref(pointer.cast::<T>()) }
         .copied()
         .map_err(|_| CKR_MECHANISM_PARAM_INVALID.into())
@@ -36,6 +38,8 @@ fn fields(mechanism: &CK_MECHANISM) -> Result<Vec<CounterKdfField<'_>>, Error> {
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The caller keeps parameters.pDataParams readable for its declared length until
+    // this operation returns.
     let parameters = unsafe {
         from_raw_parts(
             parameters.pDataParams.cast_const(),
@@ -80,6 +84,8 @@ fn fields(mechanism: &CK_MECHANISM) -> Result<Vec<CounterKdfField<'_>>, Error> {
                 if data.ulValueLen == 0 || data.ulValueLen > 65536 {
                     return Err(CKR_MECHANISM_PARAM_INVALID.into());
                 }
+                // SAFETY: The caller keeps data.pValue readable for its declared length until
+                // this operation returns.
                 let bytes = unsafe {
                     from_raw_parts(
                         data.pValue.cast::<u8>().cast_const(),
@@ -105,17 +111,15 @@ fn fields(mechanism: &CK_MECHANISM) -> Result<Vec<CounterKdfField<'_>>, Error> {
     Ok(fields)
 }
 
-pub(super) fn derive(
+pub(super) fn derive<'a>(
     session: CK_SESSION_HANDLE,
     mechanism: &CK_MECHANISM,
     base_handle: CK_OBJECT_HANDLE,
-    template: CK_ATTRIBUTE_PTR,
-    count: CK_ULONG,
+    read_template: impl FnOnce() -> Result<&'a [CK_ATTRIBUTE], Error>,
     output: &mut CK_OBJECT_HANDLE,
 ) -> Result<(), Error> {
     let fields = fields(mechanism)?;
-    let template = unsafe { from_raw_parts(template, count as usize) }?;
-    validate_mutation_template(template)?;
+    let template = read_template()?;
     with_session_context_mut(session, |ctx| {
         let (slot, flags, logged_in) = ctx.session_details(session)?;
         require_slot_mechanism(ctx, slot, mechanism.mechanism, CKF_DERIVE as CK_FLAGS)?;

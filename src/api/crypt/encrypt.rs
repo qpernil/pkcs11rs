@@ -104,6 +104,25 @@ ffi_entry_point! {
     }
 }
 
+/// # Safety
+/// Both counted byte ranges must be readable for this call. A zero-length
+/// AAD may have a null pointer.
+unsafe fn copy_aead_inputs(
+    nonce: CK_BYTE_PTR,
+    nonce_len: usize,
+    aad: CK_BYTE_PTR,
+    aad_len: usize,
+) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    // SAFETY: the caller supplies both readable ranges. Copy before returning
+    // so the operation never retains the caller's parameter storage.
+    unsafe {
+        Ok((
+            from_raw_parts(nonce, nonce_len)?.to_vec(),
+            from_raw_parts(aad, aad_len)?.to_vec(),
+        ))
+    }
+}
+
 #[cfg_attr(test, allow(private_interfaces))]
 pub(crate) fn parse_gcm_parameters(mechanism: &CK_MECHANISM) -> Result<GcmParameters, Error> {
     if mechanism.pParameter.is_null()
@@ -111,6 +130,8 @@ pub(crate) fn parse_gcm_parameters(mechanism: &CK_MECHANISM) -> Result<GcmParame
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_GCM_PARAMS_PTR) }?;
     let iv_len = usize::try_from(parameters.ulIvLen)
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
@@ -127,11 +148,9 @@ pub(crate) fn parse_gcm_parameters(mechanism: &CK_MECHANISM) -> Result<GcmParame
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
-    Ok(GcmParameters {
-        iv: unsafe { from_raw_parts(parameters.pIv as *const u8, iv_len) }?.to_vec(),
-        aad: unsafe { from_raw_parts(parameters.pAAD as *const u8, aad_len) }?.to_vec(),
-        tag_bits,
-    })
+    // SAFETY: the live GCM parameters describe the checked IV and AAD ranges.
+    let (iv, aad) = unsafe { copy_aead_inputs(parameters.pIv, iv_len, parameters.pAAD, aad_len) }?;
+    Ok(GcmParameters { iv, aad, tag_bits })
 }
 
 fn parse_ctr_parameters(mechanism: &CK_MECHANISM) -> Result<CtrParameters, Error> {
@@ -140,6 +159,8 @@ fn parse_ctr_parameters(mechanism: &CK_MECHANISM) -> Result<CtrParameters, Error
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_AES_CTR_PARAMS_PTR) }?;
     let counter_bits = usize::try_from(parameters.ulCounterBits)
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
@@ -158,6 +179,8 @@ fn parse_ccm_parameters(mechanism: &CK_MECHANISM) -> Result<CcmParameters, Error
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_CCM_PARAMS_PTR) }?;
     let data_len = usize::try_from(parameters.ulDataLen)
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
@@ -179,10 +202,13 @@ fn parse_ccm_parameters(mechanism: &CK_MECHANISM) -> Result<CcmParameters, Error
     if length_bytes < 8 && data_len as u128 >= 1u128 << (length_bytes * 8) {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: the live CCM parameters describe the checked nonce and AAD ranges.
+    let (nonce, aad) =
+        unsafe { copy_aead_inputs(parameters.pNonce, nonce_len, parameters.pAAD, aad_len) }?;
     Ok(CcmParameters {
         data_len,
-        nonce: unsafe { from_raw_parts(parameters.pNonce as *const u8, nonce_len) }?.to_vec(),
-        aad: unsafe { from_raw_parts(parameters.pAAD as *const u8, aad_len) }?.to_vec(),
+        nonce,
+        aad,
         mac_len,
     })
 }
@@ -197,6 +223,8 @@ pub(crate) fn parse_key_wrap_iv(
     if mechanism.pParameter.is_null() || mechanism.ulParameterLen as usize != default.len() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The caller keeps mechanism.pParameter readable for its declared length until this
+    // operation returns.
     Ok(unsafe { from_raw_parts(mechanism.pParameter.cast::<u8>(), default.len()) }?.to_vec())
 }
 
@@ -230,6 +258,8 @@ pub(crate) fn crypt_init(
         {
             return Err(CKR_OPERATION_ACTIVE.into());
         }
+        // SAFETY: The caller keeps mechanism initialized and immutable for the call. The helper
+        // checks alignment.
         let mechanism = unsafe { _as_ref(mechanism) }?;
         require_slot_mechanism(
             ctx,
@@ -249,6 +279,8 @@ pub(crate) fn crypt_init(
             if mechanism.ulParameterLen != 8 || mechanism.pParameter.is_null() {
                 return Err(CKR_MECHANISM_PARAM_INVALID.into());
             }
+            // SAFETY: The caller keeps mechanism.pParameter readable for its declared length
+            // until this operation returns.
             let bytes = unsafe { from_raw_parts(mechanism.pParameter.cast::<u8>(), 8) }?;
             Some(bytes.try_into().map_err(|_| CKR_MECHANISM_PARAM_INVALID)?)
         } else {
@@ -293,6 +325,8 @@ pub(crate) fn crypt_init(
                 if mechanism.ulParameterLen != 16 || mechanism.pParameter.is_null() {
                     return Err(CKR_MECHANISM_PARAM_INVALID.into());
                 }
+                // SAFETY: The caller keeps mechanism.pParameter readable for its declared length
+                // until this operation returns.
                 let bytes = unsafe { from_raw_parts(mechanism.pParameter as *const u8, 16) }?;
                 (
                     Some(bytes.try_into().map_err(|_| CKR_MECHANISM_PARAM_INVALID)?),
@@ -1010,6 +1044,8 @@ pub(crate) fn crypt(
                 .take_crypt_operation(encrypting);
             return Err(CKR_USER_NOT_LOGGED_IN.into());
         }
+        // SAFETY: The caller keeps input readable for its declared length until this operation
+        // returns.
         let input = match unsafe { from_raw_parts(input, input_len as usize) } {
             Ok(input) => input,
             Err(error) => {
@@ -1387,6 +1423,8 @@ pub(crate) fn crypt(
                 .set_crypt_operation(encrypting, operation);
             return Err(CKR_BUFFER_TOO_SMALL.into());
         }
+        // SAFETY: The capacity check covers the copy into output. The provider owns the separate
+        // source.
         unsafe { ptr::copy_nonoverlapping(result.as_ptr(), output, result.len()) };
         *output_len = result.len() as CK_ULONG;
         Ok(())
@@ -1486,6 +1524,8 @@ fn crypt_update(
                 .take_crypt_operation(encrypting);
             return Err(CKR_OPERATION_NOT_INITIALIZED.into());
         }
+        // SAFETY: The caller keeps input readable for its declared length until this operation
+        // returns.
         let input = match unsafe { from_raw_parts(input, input_len as usize) } {
             Ok(input) => input,
             Err(error) => {
@@ -1664,6 +1704,8 @@ fn crypt_update_blocks(
         }
         // Copy only after consuming input, including when the application uses
         // the same allocation for its input and output.
+        // SAFETY: The capacity check covers the copy into output. The provider owns the separate
+        // source.
         unsafe { ptr::copy_nonoverlapping(transformed.as_ptr(), output, produced) };
         let remainder = Zeroizing::new(operation.buffer[produced..].to_vec());
         operation.buffer = remainder;

@@ -171,10 +171,15 @@ fn generate_key(
     count: CK_ULONG,
     key: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let key_handle = unsafe { as_mut(key) }?;
-    let mechanism = unsafe { _as_ref(mechanism) }?;
-    let templ = unsafe { from_raw_parts(templ, count as usize) }?;
-
+    // SAFETY: The caller keeps the mechanism and counted attributes readable,
+    // separate from the exclusive handle slot. The helpers check alignment and bounds.
+    let (key_handle, mechanism, templ) = unsafe {
+        (
+            as_mut(key)?,
+            _as_ref(mechanism)?,
+            from_raw_parts(templ, count as usize)?,
+        )
+    };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         require_slot_mechanism(ctx, slot_id, mechanism.mechanism, CKF_GENERATE as CK_FLAGS)?;
@@ -395,6 +400,8 @@ fn parse_pbkdf2_parameters(mechanism: &CK_MECHANISM) -> Result<Pbkdf2Parameters<
     if mechanism.ulParameterLen as usize != ::std::mem::size_of::<CK_PKCS5_PBKD2_PARAMS2>() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter.cast::<CK_PKCS5_PBKD2_PARAMS2>()) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     if parameters.saltSource != CKZ_SALT_SPECIFIED as CK_PKCS5_PBKDF2_SALT_SOURCE_TYPE
@@ -405,20 +412,22 @@ fn parse_pbkdf2_parameters(mechanism: &CK_MECHANISM) -> Result<Pbkdf2Parameters<
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
-    let salt = unsafe {
-        from_raw_parts(
-            parameters.pSaltSourceData.cast::<u8>(),
-            parameters.ulSaltSourceDataLen as usize,
+    // SAFETY: Both PBKDF2 inputs remain readable for this operation.
+    // Neither slice is retained by the provider.
+    let (salt, password) = unsafe {
+        (
+            from_raw_parts(
+                parameters.pSaltSourceData.cast::<u8>(),
+                parameters.ulSaltSourceDataLen as usize,
+            )
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?,
+            from_raw_parts(
+                parameters.pPassword.cast_const(),
+                parameters.ulPasswordLen as usize,
+            )
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?,
         )
-    }
-    .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
-    let password = unsafe {
-        from_raw_parts(
-            parameters.pPassword.cast_const(),
-            parameters.ulPasswordLen as usize,
-        )
-    }
-    .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
+    };
     Ok(Pbkdf2Parameters {
         password,
         salt,
@@ -496,11 +505,17 @@ pub(crate) fn generate_key_pair(
     with_session_context(session_handle, |ctx| {
         ctx._get_session(session_handle).map(|_| ())
     })?;
-    let mechanism = unsafe { _as_ref(mechanism) }?;
-    let public_template = unsafe { from_raw_parts(public_template, public_count as usize) }?;
-    let private_template = unsafe { from_raw_parts(private_template, private_count as usize) }?;
-    let public_handle = unsafe { as_mut(public_key) }?;
-    let private_handle = unsafe { as_mut(private_key) }?;
+    // SAFETY: The mechanism and both counted templates are readable for this
+    // call. The two handle slots are exclusive and disjoint from all inputs.
+    let (mechanism, public_template, private_template, public_handle, private_handle) = unsafe {
+        (
+            _as_ref(mechanism)?,
+            from_raw_parts(public_template, public_count as usize)?,
+            from_raw_parts(private_template, private_count as usize)?,
+            as_mut(public_key)?,
+            as_mut(private_key)?,
+        )
+    };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         require_slot_mechanism(
@@ -1836,15 +1851,24 @@ pub(crate) fn derive_key(
     attribute_count: CK_ULONG,
     key: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let key_handle = unsafe { as_mut(key) }?;
-    let mechanism = unsafe { _as_ref(mechanism) }?;
+    // SAFETY: The caller provides an exclusive handle slot and a separate
+    // immutable mechanism, both live until derivation returns.
+    let (key_handle, mechanism) = unsafe { (as_mut(key)?, _as_ref(mechanism)?) };
+    // Validate the mechanism before accessing the output template in every
+    // derivation path. This preserves error precedence for invalid parameters.
+    let read_template = || -> Result<&[CK_ATTRIBUTE], Error> {
+        // SAFETY: the caller lends the counted attributes for this derivation.
+        // The slice stays within the call and is disjoint from the handle slot.
+        let template = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
+        validate_mutation_template(template)?;
+        Ok(template)
+    };
     if mechanism.mechanism == CKM_SP800_108_COUNTER_KDF as CK_MECHANISM_TYPE {
         return counter_kdf::derive(
             session_handle,
             mechanism,
             base_key,
-            templ,
-            attribute_count,
+            read_template,
             key_handle,
         );
     }
@@ -1853,8 +1877,7 @@ pub(crate) fn derive_key(
             session_handle,
             mechanism,
             base_key,
-            templ,
-            attribute_count,
+            read_template,
             key_handle,
         );
     }
@@ -1863,8 +1886,7 @@ pub(crate) fn derive_key(
             session_handle,
             mechanism,
             base_key,
-            templ,
-            attribute_count,
+            read_template,
             key_handle,
         );
     }
@@ -1872,8 +1894,7 @@ pub(crate) fn derive_key(
         if !mechanism.pParameter.is_null() || mechanism.ulParameterLen != 0 {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
-        let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-        validate_mutation_template(templ)?;
+        let templ = read_template()?;
         return with_session_context_mut(session_handle, |ctx| {
             let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
             require_slot_mechanism(ctx, slot_id, mechanism.mechanism, CKF_DERIVE as CK_FLAGS)?;
@@ -1954,6 +1975,8 @@ pub(crate) fn derive_key(
         });
     }
     if mechanism.mechanism == CKM_PKCS11RS_PREVIEW_SIGN_DERIVE {
+        // SAFETY: The caller keeps mechanism.pParameter readable for its declared length until
+        // this operation returns.
         let context = unsafe {
             from_raw_parts(
                 mechanism.pParameter as *const u8,
@@ -1961,8 +1984,7 @@ pub(crate) fn derive_key(
             )
         }?
         .to_vec();
-        let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-        validate_mutation_template(templ)?;
+        let templ = read_template()?;
         return with_session_context_mut(session_handle, |ctx| {
             let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
             require_slot_mechanism(ctx, slot_id, mechanism.mechanism, CKF_DERIVE as CK_FLAGS)?;
@@ -2040,6 +2062,8 @@ pub(crate) fn derive_key(
         {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
+        // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked
+        // block live and immutable.
         let parameters = unsafe {
             _as_ref(mechanism.pParameter as *const CK_PKCS11RS_PREFIXED_ECDH_DERIVE_PARAMS)
         }
@@ -2048,19 +2072,27 @@ pub(crate) fn derive_key(
         if matches!(kdf, EcdhKdf::Null) {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
-        let shared_data = unsafe { parameters.sharedData.as_slice() }
-            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
-        let public_data = unsafe { parameters.publicData.as_slice() }
-            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
-        let prefix_data = unsafe { parameters.prefixData.as_slice() }
-            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
+        // SAFETY: The caller keeps all three byte ranges in the prefixed
+        // parameters readable for the duration of derivation.
+        let [shared_data, public_data, prefix_data] = unsafe {
+            PKCS11RS_BYTE_BUFFER::read_three(
+                &parameters.sharedData,
+                &parameters.publicData,
+                &parameters.prefixData,
+            )
+            .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
+        };
         (kdf, shared_data, public_data, prefix_data)
     } else {
         if mechanism.ulParameterLen as usize != std::mem::size_of::<CK_ECDH1_DERIVE_PARAMS>() {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
+        // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked
+        // block live and immutable.
         let parameters = unsafe { _as_ref(mechanism.pParameter as CK_ECDH1_DERIVE_PARAMS_PTR) }?;
         let kdf = ecdh_kdf(parameters.kdf)?;
+        // SAFETY: The caller keeps parameters.pSharedData readable for its declared length until
+        // this operation returns.
         let shared_data = unsafe {
             from_raw_parts(
                 parameters.pSharedData as *const u8,
@@ -2073,6 +2105,8 @@ pub(crate) fn derive_key(
         {
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
+        // SAFETY: The caller keeps parameters.pPublicData readable for its declared length until
+        // this operation returns.
         let public_data = unsafe {
             from_raw_parts(
                 parameters.pPublicData as *const u8,
@@ -2081,8 +2115,7 @@ pub(crate) fn derive_key(
         }?;
         (kdf, shared_data, public_data, &[][..])
     };
-    let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-    validate_mutation_template(templ)?;
+    let templ = read_template()?;
 
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
@@ -2439,12 +2472,11 @@ pub(crate) fn derive_key(
     })
 }
 
-fn derive_hkdf_key(
+fn derive_hkdf_key<'a>(
     session_handle: CK_SESSION_HANDLE,
     mechanism: &CK_MECHANISM,
     base_key: CK_OBJECT_HANDLE,
-    templ: CK_ATTRIBUTE_PTR,
-    attribute_count: CK_ULONG,
+    read_template: impl FnOnce() -> Result<&'a [CK_ATTRIBUTE], Error>,
     key_handle: &mut CK_OBJECT_HANDLE,
 ) -> Result<(), Error> {
     if mechanism.pParameter.is_null()
@@ -2452,6 +2484,8 @@ fn derive_hkdf_key(
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_HKDF_PARAMS_PTR) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     let extract = parameters.bExtract != CK_FALSE as CK_BBOOL;
@@ -2471,6 +2505,8 @@ fn derive_hkdf_key(
             return Err(CKR_MECHANISM_PARAM_INVALID.into());
         }
         Some(
+            // SAFETY: The caller keeps parameters.pSalt readable for its declared length until
+            // this operation returns.
             unsafe { from_raw_parts(parameters.pSalt.cast_const(), parameters.ulSaltLen as usize) }
                 .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?,
         )
@@ -2488,13 +2524,14 @@ fn derive_hkdf_key(
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
     let info = if expand {
+        // SAFETY: The caller keeps parameters.pInfo readable for its declared length until this
+        // operation returns.
         unsafe { from_raw_parts(parameters.pInfo.cast_const(), parameters.ulInfoLen as usize) }
             .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
     } else {
         &[]
     };
-    let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-    validate_mutation_template(templ)?;
+    let templ = read_template()?;
 
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
@@ -2715,6 +2752,8 @@ ffi_entry_point! {
     ) -> CK_RV {
         log!(2, "C_GenerateRandom called");
         let result: Result<(), Error> = with_session_context_mut(session, |ctx| {
+            // SAFETY: The caller reserves exclusive random_data storage for this count. The
+            // helper checks the slice bounds.
             let random_data = unsafe { _from_raw_parts_mut(random_data, random_len as usize) }?;
             let slot_id = ctx._get_session(session)?.1.slotID();
             if random_data.is_empty() {

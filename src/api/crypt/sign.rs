@@ -258,15 +258,21 @@ pub(crate) fn hmac_output_length(mechanism: &CK_MECHANISM) -> Result<Option<usiz
         }
         return Ok(Some(full_length));
     }
+    general_mac_length(mechanism, full_length).map(Some)
+}
+
+fn general_mac_length(mechanism: &CK_MECHANISM, maximum: usize) -> Result<usize, Error> {
     if mechanism.ulParameterLen as usize != std::mem::size_of::<CK_ULONG>() {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: both GENERAL mechanisms supply one readable CK_ULONG.
+    // The size check above and _as_ref check its layout before the copy.
     let length = *unsafe { _as_ref(mechanism.pParameter.cast::<CK_ULONG>()) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))? as usize;
-    if length > full_length {
+    if length > maximum {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
-    Ok(Some(length))
+    Ok(length)
 }
 
 pub(crate) fn software_hmac(
@@ -314,16 +320,7 @@ pub(crate) fn aes_cmac_length(mechanism: &CK_MECHANISM) -> Result<Option<usize>,
             Ok(Some(AES_CMAC_LENGTH))
         }
         x if x == CKM_AES_CMAC_GENERAL as CK_MECHANISM_TYPE => {
-            if mechanism.ulParameterLen as usize != std::mem::size_of::<CK_ULONG>() {
-                return Err(CKR_MECHANISM_PARAM_INVALID.into());
-            }
-            let length = *unsafe { _as_ref(mechanism.pParameter.cast::<CK_ULONG>()) }
-                .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?
-                as usize;
-            if length > AES_CMAC_LENGTH {
-                return Err(CKR_MECHANISM_PARAM_INVALID.into());
-            }
-            Ok(Some(length))
+            general_mac_length(mechanism, AES_CMAC_LENGTH).map(Some)
         }
         _ => Ok(None),
     }
@@ -417,6 +414,8 @@ fn sign_init(
             return Err(CKR_OPERATION_ACTIVE.into());
         }
 
+        // SAFETY: The caller keeps mechanism initialized and immutable for the call. The helper
+        // checks alignment.
         let mechanism = unsafe { _as_ref(mechanism) }?;
         if crate::oath::is_mechanism(mechanism.mechanism) {
             return crate::oath::sign_init(ctx, session_handle, mechanism, key);
@@ -818,6 +817,8 @@ fn sign_fido(
         // retrying this pending operation requires fresh context-specific login.
         return Err(CKR_BUFFER_TOO_SMALL.into());
     }
+    // SAFETY: The capacity check covers the copy into signature. The provider owns the separate
+    // source.
     unsafe { ptr::copy_nonoverlapping(response.as_ptr(), signature, response.len()) };
     Ok(())
 }
@@ -878,6 +879,8 @@ fn sign(
             ctx.get_session_context_mut(session_handle)?.sign_operation = None;
             return Err(CKR_USER_NOT_LOGGED_IN.into());
         }
+        // SAFETY: The caller keeps data readable for its declared length until this operation
+        // returns.
         let data = match unsafe { from_raw_parts(data, data_len as usize) } {
             Ok(data) => data,
             Err(error) => {
@@ -1141,6 +1144,8 @@ fn sign(
             return Err(CKR_DEVICE_ERROR.into());
         }
 
+        // SAFETY: The capacity check covers the copy into signature. The provider owns the
+        // separate source.
         unsafe {
             ptr::copy_nonoverlapping(signature_bytes.as_ptr(), signature, signature_bytes.len());
         }

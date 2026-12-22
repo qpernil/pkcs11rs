@@ -293,10 +293,16 @@ fn sign(
         )),
         CKR_OK as CK_RV
     );
+    // SAFETY: C_Sign populated this packed result and its nested pointers into the still-live
+    // output buffer.
     let info = unsafe { ptr::read_unaligned(out.as_ptr().cast::<CK_OTP_SIGNATURE_INFO>()) };
     assert_eq!(info.ulCount, 1);
+    // SAFETY: C_Sign populated this packed result and its nested pointers into the still-live
+    // output buffer.
     let param = unsafe { ptr::read_unaligned(info.pParams) };
     assert_eq!(param.type_, CK_OTP_VALUE as CK_ULONG);
+    // SAFETY: C_Sign populated this packed result and its nested pointers into the still-live
+    // output buffer.
     unsafe { std::slice::from_raw_parts(param.pValue.cast::<u8>(), param.ulValueLen as usize) }
         .to_vec()
 }

@@ -40,12 +40,14 @@ fn encapsulate_key(
     ciphertext_len: CK_ULONG_PTR,
     key: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let mechanism = unsafe { _as_ref(mechanism) }?;
-    require_kem_mechanism(mechanism)?;
-    let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-    validate_mutation_template(templ)?;
-    let ciphertext_len = unsafe { as_mut(ciphertext_len) }?;
-
+    // SAFETY: The mechanism and counted attributes remain readable for the
+    // call. The caller provides exclusive access to the length slot.
+    let ((mechanism, templ), ciphertext_len) = unsafe {
+        (
+            kem_inputs(mechanism, templ, attribute_count)?,
+            as_mut(ciphertext_len)?,
+        )
+    };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         require_slot_mechanism(
@@ -77,8 +79,10 @@ fn encapsulate_key(
             *ciphertext_len = required as CK_ULONG;
             return Err(CKR_BUFFER_TOO_SMALL.into());
         }
-        let key_handle = unsafe { as_mut(key) }?;
-        let output = unsafe { _from_raw_parts_mut(ciphertext, required) }?;
+        // SAFETY: The capacity check covers the ciphertext and the caller
+        // supplies distinct exclusive output storage for it and the handle.
+        let (key_handle, output) =
+            unsafe { (as_mut(key)?, _from_raw_parts_mut(ciphertext, required)?) };
         // Encapsulation uses public material only; no native private capability is required.
         let (encapsulated, shared) = kem_encapsulate(&public_material)?;
         let object = ml_kem_secret_object(templ, shared, flags, logged_in, mechanism.mechanism)?;
@@ -124,13 +128,15 @@ fn decapsulate_key(
     ciphertext_len: CK_ULONG,
     key: CK_OBJECT_HANDLE_PTR,
 ) -> Result<(), Error> {
-    let mechanism = unsafe { _as_ref(mechanism) }?;
-    require_kem_mechanism(mechanism)?;
-    let templ = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
-    validate_mutation_template(templ)?;
-    let ciphertext = unsafe { from_raw_parts(ciphertext, ciphertext_len as usize) }?;
-    let key_handle = unsafe { as_mut(key) }?;
-
+    // SAFETY: The mechanism and counted attributes remain readable for the
+    // call. The caller provides readable ciphertext and a disjoint handle slot.
+    let ((mechanism, templ), ciphertext, key_handle) = unsafe {
+        (
+            kem_inputs(mechanism, templ, attribute_count)?,
+            from_raw_parts(ciphertext, ciphertext_len as usize)?,
+            as_mut(key)?,
+        )
+    };
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         require_slot_mechanism(
@@ -191,6 +197,24 @@ fn decapsulate_key(
         *key_handle = publish_software_secret_object(ctx, session_handle, slot_id, object)?;
         Ok(())
     })
+}
+
+/// # Safety
+/// The mechanism and the counted attributes must be readable and immutable for 'a.
+unsafe fn kem_inputs<'a>(
+    mechanism: CK_MECHANISM_PTR,
+    templ: CK_ATTRIBUTE_PTR,
+    count: CK_ULONG,
+) -> Result<(&'a CK_MECHANISM, &'a [CK_ATTRIBUTE]), Error> {
+    // SAFETY: both borrows are covered by the caller. Check the mechanism
+    // first so an unsupported mechanism never causes a template read.
+    let (mechanism, template) = unsafe {
+        let mechanism = _as_ref(mechanism)?;
+        require_kem_mechanism(mechanism)?;
+        (mechanism, from_raw_parts(templ, count as usize)?)
+    };
+    validate_mutation_template(template)?;
+    Ok((mechanism, template))
 }
 
 fn require_kem_mechanism(mechanism: &CK_MECHANISM) -> Result<(), Error> {
