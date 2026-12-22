@@ -71,6 +71,10 @@ impl CtapTransport for CcidCtapTransport {
 }
 
 pub(crate) trait FidoEndpoint: std::fmt::Debug {
+    #[cfg(any(feature = "native-hardware", test))]
+    fn prefer(&self, _endpoint: Rc<dyn FidoEndpoint>) -> Result<(), Error> {
+        Err(crate::CKR_FUNCTION_NOT_SUPPORTED.into())
+    }
     fn transport(&self) -> Rc<dyn CtapTransport>;
     fn device_context(&self) -> Arc<DeviceContext>;
     fn device_operation_kind(&self) -> crate::device::DeviceOperationKind;
@@ -277,7 +281,7 @@ impl CtapTransport for SwitchableCtapTransport {
 /// optional preferred USB HID route. If HID is unavailable, the same slot
 /// naturally falls back to CCID, including through a desktop NFC reader.
 #[derive(Debug)]
-pub(crate) struct SwitchableFidoEndpoint {
+struct SwitchableFidoEndpoint {
     routes: Rc<SwitchableFidoRoutes>,
     transport: Rc<SwitchableCtapTransport>,
     device: Arc<DeviceContext>,
@@ -301,13 +305,14 @@ impl SwitchableFidoEndpoint {
             identity,
         })
     }
-
-    pub(crate) fn prefer(&self, endpoint: Rc<dyn FidoEndpoint>) {
-        *self.routes.preferred.borrow_mut() = Some(endpoint);
-    }
 }
 
 impl FidoEndpoint for SwitchableFidoEndpoint {
+    #[cfg(any(feature = "native-hardware", test))]
+    fn prefer(&self, endpoint: Rc<dyn FidoEndpoint>) -> Result<(), Error> {
+        *self.routes.preferred.try_borrow_mut()? = Some(endpoint);
+        Ok(())
+    }
     fn transport(&self) -> Rc<dyn CtapTransport> {
         self.transport.clone()
     }
@@ -595,10 +600,10 @@ impl Fido2Slot {
         connector: Rc<dyn Connector>,
         application_aid: Vec<u8>,
         device: Arc<DeviceContext>,
-    ) -> (Self, Rc<SwitchableFidoEndpoint>) {
+    ) -> Self {
         let ccid = Rc::new(CcidFidoEndpoint::new(connector, application_aid, device));
         let endpoint = SwitchableFidoEndpoint::new(ccid);
-        (Self::new_with_endpoint(endpoint.clone()), endpoint)
+        Self::new_with_endpoint(endpoint)
     }
 
     pub(crate) fn new_with_endpoint(endpoint: Rc<dyn FidoEndpoint>) -> Self {
@@ -896,6 +901,10 @@ fn fido2_token_objects(
 }
 
 impl Slot for Fido2Slot {
+    #[cfg(feature = "native-hardware")]
+    fn prefer_hid(&mut self, hid: Self) -> Result<(), Error> {
+        self.endpoint.prefer(hid.endpoint)
+    }
     fn ccid_login_connector(&self) -> Option<Rc<dyn Connector>> {
         self.endpoint.ccid_login_connector()
     }
@@ -1510,6 +1519,59 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "native-hardware")]
+    #[test]
+    fn discovery_can_replace_hid_while_a_registered_slot_is_in_use() {
+        use crate::device::DeviceOperationKind::{Ccid, Hid};
+        let device = Arc::new(DeviceContext::new(DeviceIdentity {
+            manufacturer: "test".into(),
+            product: "route".into(),
+            serial: "12345678".into(),
+            hardware_version: None,
+            firmware_version: None,
+        }));
+        let route = SwitchableFidoEndpoint::new(RouteEndpoint::new(true, Ccid, 1, device.clone()));
+        let module =
+            crate::ModuleContext::private_slot(Box::new(Fido2Slot::new_with_endpoint(route)))
+                .unwrap();
+        let slot = module
+            .slot_contexts
+            .read()
+            .unwrap()
+            .get(&1)
+            .unwrap()
+            .clone();
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for _ in 0..256 {
+                    let guard = slot.lock().unwrap();
+                    assert!(matches!(guard.slot.device_operation_kind(), Ccid | Hid));
+                }
+            });
+            start.wait();
+            for i in 0..256 {
+                let hid = Fido2Slot::new_with_endpoint(RouteEndpoint::new(
+                    i % 2 == 0,
+                    Hid,
+                    2,
+                    device.clone(),
+                ));
+                module
+                    .slot_contexts
+                    .read()
+                    .unwrap()
+                    .install_discovered_hid_route(1, hid)
+                    .unwrap();
+                assert_eq!(
+                    slot.lock().unwrap().slot.device_operation_kind(),
+                    if i % 2 == 0 { Hid } else { Ccid }
+                );
+            }
+        });
+    }
+
     #[test]
     fn serial_owned_fido_route_prefers_hid_and_falls_back_to_ccid() {
         let device = Arc::new(DeviceContext::new(DeviceIdentity {
@@ -1527,7 +1589,7 @@ mod tests {
         );
         let hid = RouteEndpoint::new(true, crate::device::DeviceOperationKind::Hid, 2, device);
         let endpoint = SwitchableFidoEndpoint::new(ccid);
-        endpoint.prefer(hid.clone());
+        endpoint.prefer(hid.clone()).unwrap();
 
         assert_eq!(
             endpoint.device_operation_kind(),

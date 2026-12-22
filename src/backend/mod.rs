@@ -44,7 +44,7 @@ pub(crate) use crypto::{mgf_digest, rsa_pkcs1_sign, verify_rsa_pss};
 pub(crate) use ctap::CcidCtapTransport;
 #[cfg(feature = "native-hardware")]
 pub(crate) use ctap::HidFidoEndpoint;
-pub(crate) use ctap::{Fido2Slot, SwitchableFidoEndpoint, project_cose_public_key};
+pub(crate) use ctap::{Fido2Slot, project_cose_public_key};
 pub(crate) use oath::OathSlot;
 pub(crate) use openpgp::{OpenPgpSlot, openpgp_signature_requires_context_specific_login};
 pub(crate) use piv::{

@@ -95,6 +95,10 @@ pub(crate) enum ClientAuthSearchTier {
 }
 
 pub(crate) trait Slot {
+    #[cfg(feature = "native-hardware")]
+    fn prefer_hid(&mut self, _hid: super::Fido2Slot) -> Result<(), Error> {
+        Err(CKR_FUNCTION_NOT_SUPPORTED.into())
+    }
     fn as_debug(&self) -> &dyn std::fmt::Debug;
     fn device_context(&self) -> Option<Arc<crate::device::DeviceContext>> {
         None

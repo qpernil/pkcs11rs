@@ -27,8 +27,7 @@ use crate::{
     HsmAuthSlot, HttpConnector, HttpConnectorEndpoint, HttpConnectorTlsConfig,
     IssuerSecurityDomainSlot, ModuleConfiguration, OpenPgpSlot, PcscAppletConnector,
     PcscReaderState, PivSlot, SecureChannelConfiguration, SharedConnector, SignatureOperation,
-    Slot, SoftwareSlot, SwitchableFidoEndpoint, TokenObject, YubiHsmPublicDiscoveryConfig,
-    YubiHsmSlot, YubiKeyClient,
+    Slot, SoftwareSlot, TokenObject, YubiHsmPublicDiscoveryConfig, YubiHsmSlot, YubiKeyClient,
     backed_object::{put_backed_object, stored_objects},
     ccid_application_label, pinentry, str_pad,
 };
@@ -486,7 +485,6 @@ enum FidoDuplicateResolution {
 struct CcidFidoRegistration {
     slot_id: CK_SLOT_ID,
     secure_channel: bool,
-    endpoint: Option<Rc<SwitchableFidoEndpoint>>,
 }
 
 fn resolve_fido_duplicate(
@@ -532,6 +530,20 @@ impl SlotContextRegistry {
         }
         self.discovered = true;
         true
+    }
+
+    #[cfg(feature = "native-hardware")]
+    pub(crate) fn install_discovered_hid_route(
+        &self,
+        slot_id: CK_SLOT_ID,
+        hid_slot: Fido2Slot,
+    ) -> Result<(), Error> {
+        self.get(&slot_id)
+            .ok_or(CKR_SLOT_ID_INVALID)?
+            .lock()
+            .map_err(|_| Error::from(CKR_DEVICE_ERROR))?
+            .slot
+            .prefer_hid(hid_slot)
     }
 
     pub(crate) fn register_session(
@@ -2557,7 +2569,7 @@ impl ModuleContext {
                     ))
                 }
                 CcidApplication::Fido2 => {
-                    let (fido_slot, endpoint) = Fido2Slot::new_switchable_with_device(
+                    let fido_slot = Fido2Slot::new_switchable_with_device(
                         application_connector,
                         application_aid,
                         reader_state.device.clone(),
@@ -2567,7 +2579,6 @@ impl ModuleContext {
                             key,
                             slot_id,
                             configuration.secure_channel.is_some(),
-                            endpoint,
                         ));
                     }
                     Box::new(fido_slot)
@@ -2625,14 +2636,13 @@ impl ModuleContext {
             slots = ?inserted_slot_ids,
             "CCID reader slots registered"
         );
-        for (key, slot_id, secure_channel, endpoint) in reader_fido_slots {
+        for (key, slot_id, secure_channel) in reader_fido_slots {
             if inserted_slot_ids.contains(&slot_id) {
                 ccid_fido_slots.insert(
                     key,
                     CcidFidoRegistration {
                         slot_id,
                         secure_channel,
-                        endpoint: Some(endpoint),
                     },
                 );
             }
@@ -2703,15 +2713,10 @@ impl ModuleContext {
                 #[cfg(target_os = "ios")]
                 if entry.using_fallback_connector {
                     if let CcidInventoryKey::Serial(key) = key {
-                        ccid_devices.entry(key.clone()).or_insert_with(|| {
-                            entry
-                                .connector
-                                .as_ref()
-                                .expect("serial registrations have stable connectors")
-                                .reader_state()
-                                .device
-                                .clone()
-                        });
+                        let connector = entry.connector.as_ref().ok_or(CKR_DEVICE_ERROR)?;
+                        ccid_devices
+                            .entry(key.clone())
+                            .or_insert_with(|| connector.reader_state().device.clone());
                     }
                     continue;
                 }
@@ -3136,7 +3141,7 @@ impl ModuleContext {
                 device_info.as_ref(),
                 device,
             ));
-            let hid_slot = Fido2Slot::new_with_endpoint(endpoint.clone());
+            let hid_slot = Fido2Slot::new_with_endpoint(endpoint);
             if let Some(key) = hid_slot.physical_device_key() {
                 match resolve_fido_duplicate(&ccid_fido_slots, &key) {
                     FidoDuplicateResolution::KeepSecuredCcid(ccid_slot_id) => {
@@ -3150,11 +3155,7 @@ impl ModuleContext {
                         continue;
                     }
                     FidoDuplicateResolution::PreferHid(ccid_slot_id) => {
-                        if let Some(registration) = ccid_fido_slots.get(&key)
-                            && let Some(route) = &registration.endpoint
-                        {
-                            route.prefer(endpoint);
-                        }
+                        slot_contexts.install_discovered_hid_route(ccid_slot_id, hid_slot)?;
                         tracing::debug!(
                             target: "pkcs11rs::discovery",
                             device = %descriptor_name,
@@ -3915,7 +3916,8 @@ pub(crate) fn default_objects() -> Result<HashMap<CK_OBJECT_HANDLE, TokenObject>
 }
 
 // SAFETY: Each SlotContext and every Rc reachable from it is owned by one
-// slot-context mutex and accessed only while that mutex is held. The lock
+// slot-context mutex after registration. Discovery retains only slot IDs
+// and routing policy, and transfers a fresh HID slot under that mutex. The lock
 // helpers require returned values to be Send, preventing ordinary non-Send
 // slot state from escaping their guards. Physical PC/SC state and HSM Auth
 // providers cross slot boundaries only through synchronized Arc handles.
@@ -4855,7 +4857,6 @@ mod discovery_tests {
             CcidFidoRegistration {
                 slot_id: 7,
                 secure_channel: false,
-                endpoint: None,
             },
         )]);
         assert_eq!(
@@ -4871,7 +4872,6 @@ mod discovery_tests {
             CcidFidoRegistration {
                 slot_id: 7,
                 secure_channel: true,
-                endpoint: None,
             },
         )]);
         assert_eq!(
@@ -4887,7 +4887,6 @@ mod discovery_tests {
             CcidFidoRegistration {
                 slot_id: 7,
                 secure_channel: false,
-                endpoint: None,
             },
         )]);
         assert_eq!(

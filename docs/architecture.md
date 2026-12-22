@@ -371,10 +371,11 @@ registered transports and performs any opt-in iOS NFC discovery:
   YubiKey moves to a desktop NFC reader. CCID remains preferred when a protocol
   is configured because HID cannot provide SCP03 or SCP11. HID is otherwise
   preferred because it is the common USB transport across FIDO authenticators,
-  has broader hardware coverage in pkcs11rs, and
-  remains available independently of PC/SC reader ownership. No secure
-  channel is active during this reconciliation; it is established lazily for
-  a subsequent operation;
+  has broader hardware coverage in pkcs11rs, and remains available
+  independently of PC/SC reader ownership. Discovery retains only the slot ID
+  and secure-channel policy for each serial. It installs a new HID route
+  under the registered slot’s mutex, which also guards access by sessions.
+  A subsequent operation establishes the secure channel on demand.
 - on iOS, opt-in NFC discovery makes its single initial card request, scans a
   stable serial, and registers the recognized applets against that serial; and
 - direct USB and configured HTTP YubiHSM inventories are reconciled and all
