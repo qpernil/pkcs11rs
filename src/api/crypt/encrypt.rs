@@ -498,7 +498,7 @@ fn software_tdes_cbc(
     let result = if encrypting {
         encrypt_tdes_cbc(key, iv, input)
     } else {
-        decrypt_tdes_cbc(key, iv, input)
+        decrypt_tdes_cbc(key, iv, input).map(|mut clear| std::mem::take(&mut *clear))
     };
     result.map_err(|error| match error {
         SoftwareSymmetricError::InvalidKeyLength => CKR_KEY_SIZE_RANGE.into(),
@@ -581,6 +581,7 @@ where
         encrypting,
         &mut encrypt_blocks,
     )
+    .map(|mut output| std::mem::take(&mut *output))
     .map_err(|error| match error {
         GcmError::InvalidIvLength | GcmError::InvalidTagLength => {
             CKR_MECHANISM_PARAM_INVALID.into()
@@ -711,6 +712,7 @@ where
         encrypting,
         &mut crypt,
     )
+    .map(|mut output| std::mem::take(&mut *output))
     .map_err(|error| match error {
         CcmError::InvalidNonceLength | CcmError::InvalidTagLength => {
             CKR_MECHANISM_PARAM_INVALID.into()
@@ -738,18 +740,20 @@ where
     F: FnMut(&[u8], bool) -> Result<Vec<u8>, Error>,
 {
     use software_key_core::software_symmetric::{KeyWrapError, key_wrap_with};
-    key_wrap_with(input, encrypting, initial_value, &mut crypt_block).map_err(|error| match error {
-        KeyWrapError::InvalidInitialValue => CKR_MECHANISM_PARAM_INVALID.into(),
-        KeyWrapError::InvalidDataLength | KeyWrapError::InputTooLong if encrypting => {
-            CKR_DATA_LEN_RANGE.into()
-        }
-        KeyWrapError::InvalidDataLength | KeyWrapError::InputTooLong => {
-            CKR_ENCRYPTED_DATA_LEN_RANGE.into()
-        }
-        KeyWrapError::InvalidBlockOutput => CKR_DEVICE_ERROR.into(),
-        KeyWrapError::AuthenticationFailed => CKR_ENCRYPTED_DATA_INVALID.into(),
-        KeyWrapError::BlockOperation(error) => error,
-    })
+    key_wrap_with(input, encrypting, initial_value, &mut crypt_block)
+        .map(|mut output| std::mem::take(&mut *output))
+        .map_err(|error| match error {
+            KeyWrapError::InvalidInitialValue => CKR_MECHANISM_PARAM_INVALID.into(),
+            KeyWrapError::InvalidDataLength | KeyWrapError::InputTooLong if encrypting => {
+                CKR_DATA_LEN_RANGE.into()
+            }
+            KeyWrapError::InvalidDataLength | KeyWrapError::InputTooLong => {
+                CKR_ENCRYPTED_DATA_LEN_RANGE.into()
+            }
+            KeyWrapError::InvalidBlockOutput => CKR_DEVICE_ERROR.into(),
+            KeyWrapError::AuthenticationFailed => CKR_ENCRYPTED_DATA_INVALID.into(),
+            KeyWrapError::BlockOperation(error) => error,
+        })
 }
 
 pub(crate) fn aes_kwp_transform<F>(
@@ -768,6 +772,7 @@ where
         alternative_initial_value,
         &mut crypt_block,
     )
+    .map(|mut output| std::mem::take(&mut *output))
     .map_err(|error| match error {
         KeyWrapError::InvalidInitialValue => CKR_MECHANISM_PARAM_INVALID.into(),
         KeyWrapError::InvalidDataLength | KeyWrapError::InputTooLong if encrypting => {
@@ -1070,9 +1075,11 @@ pub(crate) fn crypt(
                         if input.len() != key.size() {
                             return Err(CKR_ENCRYPTED_DATA_LEN_RANGE.into());
                         }
-                        let raw = rsa_private_operation(key, input)?;
+                        let mut raw = Zeroizing::new(rsa_private_operation(key, input)?);
                         match operation.mechanism {
-                            x if x == CKM_RSA_X_509 as CK_MECHANISM_TYPE => Ok(raw),
+                            x if x == CKM_RSA_X_509 as CK_MECHANISM_TYPE => {
+                                Ok(std::mem::take(&mut *raw))
+                            }
                             x if x == CKM_RSA_PKCS as CK_MECHANISM_TYPE => {
                                 rsa_pkcs1_v1_5_unpad(&raw)
                             }
@@ -1087,18 +1094,19 @@ pub(crate) fn crypt(
                     KeyMaterial::PivPrivate {
                         slot, algorithm, ..
                     } if !encrypting => {
-                        let raw = ctx._get_session(session_handle)?.1.piv_decipher(
-                            *slot,
-                            *algorithm,
-                            input,
-                            operation.piv_pin_policy.unwrap_or_default(),
-                        )?;
-                        let raw = if let Some(expected) = algorithm.rsa_input_length() {
+                        let raw =
+                            Zeroizing::new(ctx._get_session(session_handle)?.1.piv_decipher(
+                                *slot,
+                                *algorithm,
+                                input,
+                                operation.piv_pin_policy.unwrap_or_default(),
+                            )?);
+                        let mut raw = if let Some(expected) = algorithm.rsa_input_length() {
                             if raw.len() > expected {
                                 return Err(CKR_DEVICE_ERROR.into());
                             }
                             if raw.len() < expected {
-                                let mut padded = vec![0; expected - raw.len()];
+                                let mut padded = Zeroizing::new(vec![0; expected - raw.len()]);
                                 padded.extend_from_slice(&raw);
                                 padded
                             } else {
@@ -1108,7 +1116,9 @@ pub(crate) fn crypt(
                             raw
                         };
                         match operation.mechanism {
-                            x if x == CKM_RSA_X_509 as CK_MECHANISM_TYPE => Ok(raw),
+                            x if x == CKM_RSA_X_509 as CK_MECHANISM_TYPE => {
+                                Ok(std::mem::take(&mut *raw))
+                            }
                             x if x == CKM_RSA_PKCS as CK_MECHANISM_TYPE => {
                                 rsa_pkcs1_v1_5_unpad(&raw)
                             }

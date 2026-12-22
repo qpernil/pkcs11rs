@@ -170,6 +170,7 @@ pub(crate) fn encode_pkcs1_v1_5_signature_input(
 
 pub(crate) fn rsa_pkcs1_v1_5_unpad(encoded: &[u8]) -> Result<Vec<u8>, Error> {
     software_key_core::rsa_signing::rsa_pkcs1v15_unpad(encoded)
+        .map(|mut output| std::mem::take(&mut *output))
         .map_err(|_| CKR_ENCRYPTED_DATA_INVALID.into())
 }
 
@@ -188,6 +189,7 @@ pub(crate) fn rsa_oaep_unpad(
         label_digest,
         parameters.mgf_hash,
     )
+    .map(|mut output| std::mem::take(&mut *output))
     .map_err(|_| CKR_ENCRYPTED_DATA_INVALID.into())
 }
 
