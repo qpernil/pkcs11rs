@@ -1,3 +1,4 @@
+use super::output::Output;
 use super::yubihsm_object::{publish_yubihsm_created_object, rollback_yubihsm_created_object};
 use super::{
     crypt::{
@@ -76,6 +77,8 @@ fn parse_rsa_aes_wrap_parameters(mechanism: &CK_MECHANISM) -> Result<RsaAesWrapP
     {
         return Err(CKR_MECHANISM_PARAM_INVALID.into());
     }
+    // SAFETY: The mechanism selects this parameter layout. The caller keeps the checked block
+    // live and immutable.
     let parameters = unsafe { _as_ref(mechanism.pParameter as CK_RSA_AES_KEY_WRAP_PARAMS_PTR) }
         .map_err(|_| Error::from(CKR_MECHANISM_PARAM_INVALID))?;
     let aes_key_length = match parameters.ulAESKeyBits {
@@ -138,6 +141,8 @@ pub(crate) fn parse_yubihsm_wrap_mechanism(
                 {
                     return Err(CKR_MECHANISM_PARAM_INVALID.into());
                 }
+                // SAFETY: The mechanism selects this parameter layout. The caller keeps the
+                // checked block live and immutable.
                 let parameters = unsafe {
                     _as_ref(
                         mechanism
@@ -583,8 +588,14 @@ fn wrap_key(
 ) -> Result<(), Error> {
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, _flags, logged_in) = ctx.session_details(session_handle)?;
-        let mechanism = unsafe { _as_ref(mechanism) }?;
-        let output_len = unsafe { as_mut(wrapped_key_len) }?;
+        // SAFETY: the immutable mechanism is separate from the caller's
+        // exclusive length slot and optional counted key output.
+        let (mechanism, mut output) = unsafe {
+            (
+                _as_ref(mechanism)?,
+                Output::new(wrapped_key, wrapped_key_len)?,
+            )
+        };
         // Backend selection requires an existing key. A missing handle must
         // not fall through to the native backend's mechanism parser.
         let wrapper = ctx
@@ -686,37 +697,25 @@ fn wrap_key(
                 &wrapping_material,
                 target_value.len(),
             )?;
-            if wrapped_key.is_null() {
-                *output_len = required as CK_ULONG;
-                return Ok(());
-            }
-            if *output_len < required as CK_ULONG {
-                *output_len = required as CK_ULONG;
-                return Err(CKR_BUFFER_TOO_SMALL.into());
-            }
-            let response = match (&parsed_mechanism, &wrapping_material) {
-                (SoftwareWrapMechanism::Aes(aes), SoftwareWrappingKey::Aes(key)) => {
-                    transform_software_wrapped_key(aes, key, target_value, true)
-                        .map_err(software_wrap_error)?
-                }
-                (
-                    SoftwareWrapMechanism::RsaPkcs | SoftwareWrapMechanism::RsaOaep(_),
-                    SoftwareWrappingKey::Rsa(key),
-                ) => software_rsa_wrap(&parsed_mechanism, key, target_value)
-                    .map_err(software_wrap_error)?,
-                (SoftwareWrapMechanism::RsaAes(parameters), SoftwareWrappingKey::Rsa(key)) => {
-                    software_rsa_aes_wrap(parameters, key, target_value)
-                        .map_err(software_wrap_error)?
-                }
-                _ => return Err(CKR_WRAPPING_KEY_TYPE_INCONSISTENT.into()),
-            };
-            if response.len() != required {
-                return Err(CKR_DEVICE_ERROR.into());
-            }
-            let output = unsafe { _from_raw_parts_mut(wrapped_key, response.len()) }?;
-            output.copy_from_slice(&response);
-            *output_len = response.len() as CK_ULONG;
-            return Ok(());
+            return output.write_with(required, || {
+                let response = match (&parsed_mechanism, &wrapping_material) {
+                    (SoftwareWrapMechanism::Aes(aes), SoftwareWrappingKey::Aes(key)) => {
+                        transform_software_wrapped_key(aes, key, target_value, true)
+                            .map_err(software_wrap_error)?
+                    }
+                    (
+                        SoftwareWrapMechanism::RsaPkcs | SoftwareWrapMechanism::RsaOaep(_),
+                        SoftwareWrappingKey::Rsa(key),
+                    ) => software_rsa_wrap(&parsed_mechanism, key, target_value)
+                        .map_err(software_wrap_error)?,
+                    (SoftwareWrapMechanism::RsaAes(parameters), SoftwareWrappingKey::Rsa(key)) => {
+                        software_rsa_aes_wrap(parameters, key, target_value)
+                            .map_err(software_wrap_error)?
+                    }
+                    _ => return Err(CKR_WRAPPING_KEY_TYPE_INCONSISTENT.into()),
+                };
+                Ok(response)
+            });
         }
         let parsed_mechanism = parse_yubihsm_wrap_mechanism(mechanism)?;
         if !logged_in {
@@ -792,26 +791,16 @@ fn wrap_key(
                 YubiHsmCommand::rsa_pkcs_wrap_key(wrapping_key_id, target_type, target_id)?
             }
         };
-        if wrapped_key.is_null() {
-            // PKCS #11 permits a sufficient upper bound for a length query.
-            // Every response is parsed from a frame with a u16 payload length.
-            // Use that wire-format bound, independent of device firmware or
-            // transport, instead of exporting an object to learn its size.
-            *output_len = u16::MAX as CK_ULONG;
+        // The wire payload is bounded by u16. A size query must not export
+        // an object just to learn its exact wrapped length.
+        if output.answer_query(u16::MAX as CK_ULONG) {
             return Ok(());
         }
         let response = ctx
             ._get_session(session_handle)?
             .1
             .yubihsm_command(&command)?;
-        if *output_len < response.len() as CK_ULONG {
-            *output_len = response.len() as CK_ULONG;
-            return Err(CKR_BUFFER_TOO_SMALL.into());
-        }
-        let output = unsafe { _from_raw_parts_mut(wrapped_key, response.len()) }?;
-        output.copy_from_slice(&response);
-        *output_len = response.len() as CK_ULONG;
-        Ok(())
+        output.write(&response)
     })
 }
 
@@ -852,14 +841,20 @@ fn unwrap_key(
 ) -> Result<(), Error> {
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
-        let mechanism = unsafe { _as_ref(mechanism) }?;
-        let output_handle = unsafe { as_mut(key) }?;
+        // SAFETY: The caller keeps the mechanism readable and the separate
+        // key slot exclusive for the operation.
+        let (mechanism, output_handle) = unsafe { (_as_ref(mechanism)?, as_mut(key)?) };
         if wrapped_key.is_null() {
             return Err(CKR_ARGUMENTS_BAD.into());
         }
-        let wrapped =
-            unsafe { from_raw_parts(wrapped_key as *const u8, wrapped_key_len as usize) }?;
-        let template = unsafe { from_raw_parts(templ, attribute_count as usize) }?;
+        // SAFETY: The caller keeps the wrapped bytes and counted attributes
+        // readable until unwrapping finishes. Both borrows are read-only.
+        let (wrapped, template) = unsafe {
+            (
+                from_raw_parts(wrapped_key.cast_const(), wrapped_key_len as usize)?,
+                from_raw_parts(templ, attribute_count as usize)?,
+            )
+        };
         // Backend selection requires an existing key. A missing handle must
         // not fall through to the native backend's mechanism parser.
         let wrapper = ctx

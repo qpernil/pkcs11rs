@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 #[repr(transparent)]
@@ -26,38 +27,15 @@ ffi_entry_point! {
         interfaces_list: *mut CK_INTERFACE,
         count: *mut ::std::os::raw::c_ulong,
     ) -> CK_RV {
-        unsafe {
-            let count = match as_mut(count) {
-                Ok(count) => count,
-                Err(error) => return error.into(),
-            };
-
-            const INTERFACE_COUNT: CK_ULONG = 4;
-
-            if interfaces_list.is_null() {
-                *count = INTERFACE_COUNT;
-                return CKR_OK.into();
-            }
-
-            if *count < INTERFACE_COUNT {
-                *count = INTERFACE_COUNT;
-                return CKR_BUFFER_TOO_SMALL.into();
-            }
-
-            let interfaces = [
-                G_INTERFACE_2_40.0,
-                G_INTERFACE_3_0.0,
-                G_INTERFACE_3_1.0,
-                G_INTERFACE_3_2.0,
-            ];
-            let output = match _from_raw_parts_mut(interfaces_list, interfaces.len()) {
-                Ok(output) => output,
-                Err(error) => return error.into(),
-            };
-            output.copy_from_slice(&interfaces);
-            *count = INTERFACE_COUNT;
-            CKR_OK.into()
-        }
+        // SAFETY: the caller lends a count slot and a separate interface
+        // array of the advertised capacity, or null for a size query.
+        let output = unsafe { Output::new(interfaces_list, count) };
+        map(output.and_then(|output| output.write(&[
+            G_INTERFACE_2_40.0,
+            G_INTERFACE_3_0.0,
+            G_INTERFACE_3_1.0,
+            G_INTERFACE_3_2.0,
+        ])))
     }
 }
 
@@ -68,6 +46,8 @@ ffi_entry_point! {
         interface_: *mut *mut CK_INTERFACE,
         flags: CK_FLAGS,
     ) -> CK_RV {
+        // SAFETY: The caller supplies a writable result and optional live version and terminated
+        // name inputs.
         unsafe {
             let interface_ = match as_mut(interface_) {
                 Ok(interface_) => interface_,

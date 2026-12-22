@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 ffi_entry_point! {
@@ -21,20 +22,20 @@ fn get_authenticated_credential(
     description: CK_UTF8CHAR_PTR,
     description_len: CK_ULONG_PTR,
 ) -> Result<(), Error> {
-    let description_len = unsafe { as_mut(description_len) }?;
-    let value = with_session_context(session_handle, |ctx| {
-        let (slot, _) = ctx._get_session(session_handle)?;
-        match slot.authenticated_credential_description() {
-            Err(Error::Generic(rv))
-                if rv == CKR_FUNCTION_NOT_SUPPORTED as CK_RV
-                    || rv == CKR_USER_NOT_LOGGED_IN as CK_RV =>
-            {
-                Ok("none".to_owned())
+    session_description(description, description_len, || {
+        with_session_context(session_handle, |ctx| {
+            let (slot, _) = ctx._get_session(session_handle)?;
+            match slot.authenticated_credential_description() {
+                Err(Error::Generic(rv))
+                    if rv == CKR_FUNCTION_NOT_SUPPORTED as CK_RV
+                        || rv == CKR_USER_NOT_LOGGED_IN as CK_RV =>
+                {
+                    Ok("none".to_owned())
+                }
+                result => result,
             }
-            result => result,
-        }
-    })?;
-    write_description(&value, description, description_len)
+        })
+    })
 }
 
 ffi_entry_point! {
@@ -44,35 +45,24 @@ ffi_entry_point! {
         description: CK_UTF8CHAR_PTR,
         description_len: CK_ULONG_PTR,
     ) -> CK_RV {
-        map((|| {
-            let description_len = unsafe { as_mut(description_len) }?;
-            let value = with_session_context(session_handle, |ctx| {
+        map(session_description(description, description_len, || {
+            with_session_context(session_handle, |ctx| {
                 let (slot, _) = ctx._get_session(session_handle)?;
                 slot.secure_channel_description()
-            })?;
-            write_description(value, description, description_len)
-        })())
+            })
+        }))
     }
 }
 
-fn write_description(
-    value: &str,
+fn session_description<S: AsRef<str>>(
     description: CK_UTF8CHAR_PTR,
-    description_len: &mut CK_ULONG,
+    description_len: CK_ULONG_PTR,
+    read: impl FnOnce() -> Result<S, Error>,
 ) -> Result<(), Error> {
-    let required_len = CK_ULONG::try_from(value.len()).map_err(|_| CKR_DEVICE_ERROR)?;
-    if description.is_null() {
-        *description_len = required_len;
-        return Ok(());
-    }
-    if *description_len < required_len {
-        *description_len = required_len;
-        return Err(CKR_BUFFER_TOO_SMALL.into());
-    }
-    let output = unsafe { _from_raw_parts_mut(description, value.len()) }?;
-    output.copy_from_slice(value.as_bytes());
-    *description_len = required_len;
-    Ok(())
+    // SAFETY: both entry points lend a separate length slot and optional
+    // byte buffer for this call. Check the length before session access.
+    let output = unsafe { Output::new(description, description_len) }?;
+    output.write(read()?.as_ref().as_bytes())
 }
 
 ffi_entry_point! {
@@ -110,6 +100,8 @@ fn init_token(
     pin_len: CK_ULONG,
     label: *const CK_UTF8CHAR,
 ) -> Result<(), Error> {
+    // SAFETY: The caller keeps label readable for its declared length until this operation
+    // returns.
     let label = unsafe { from_raw_parts(label, 32) }?;
     std::str::from_utf8(label).map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
     let label: [CK_UTF8CHAR; 32] = label.try_into().map_err(|_| CKR_ARGUMENTS_BAD)?;
@@ -213,6 +205,8 @@ ffi_entry_point! {
     ) -> CK_RV {
         log!(2, "C_OpenSession called with {:?}", (slotID, flags));
         map::<(), Error>((|| {
+            // SAFETY: The caller grants exclusive access to session during this call. The helper
+            // checks null and alignment.
             let session = unsafe { as_mut(session) }?;
             *session = open_session(slotID, flags)?;
             Ok(())
@@ -305,6 +299,8 @@ pub(crate) fn get_session_info(
     session_handle: CK_SESSION_HANDLE,
     info_ptr: *mut CK_SESSION_INFO,
 ) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to info_ptr during this call. The helper checks
+    // null and alignment.
     let info = unsafe { as_mut(info_ptr) }?;
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags) = {
@@ -489,6 +485,8 @@ fn with_pin<R>(
     pin_len: CK_ULONG,
     use_pin: impl for<'a> FnOnce(&'a [u8]) -> Result<R, Error>,
 ) -> Result<R, Error> {
+    // SAFETY: The caller keeps pin readable for its declared length until this operation
+    // returns.
     let pin = unsafe { from_raw_parts(pin, pin_len as usize) }?;
     if std::str::from_utf8(pin).is_err() {
         return Err(CKR_PIN_INVALID.into());
@@ -530,6 +528,8 @@ fn login_user(
         if !ctx.get_slot(slot_id)?.supports_login_user() {
             return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
         }
+        // SAFETY: The caller keeps username readable for its declared length until this
+        // operation returns.
         let username = unsafe { from_raw_parts(username, username_len as usize) }?;
         let username = std::str::from_utf8(username).map_err(|_| CKR_ARGUMENTS_BAD)?;
         let token_objects = if ctx

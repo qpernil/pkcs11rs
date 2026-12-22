@@ -393,9 +393,21 @@ impl PKCS11RS_BYTE_BUFFER {
     }
 
     /// # Safety
+    /// Each buffer must satisfy the readability contract of as_slice.
+    unsafe fn read_three<'a>(
+        first: &'a Self,
+        second: &'a Self,
+        third: &'a Self,
+    ) -> Result<[&'a [CK_BYTE]; 3], Error> {
+        // SAFETY: all three ranges are covered by the caller for the same borrow.
+        unsafe { Ok([first.as_slice()?, second.as_slice()?, third.as_slice()?]) }
+    }
+
+    /// # Safety
     /// A nonempty buffer must point to initialized bytes that are readable
     /// and remain valid and immutable for the lifetime of the returned slice.
     unsafe fn as_slice(&self) -> Result<&[CK_BYTE], Error> {
+        // SAFETY: The caller guarantees the declared buffer is readable for the borrow of self.
         unsafe { from_raw_parts(self.pValue, self.ulValueLen as usize) }
     }
 }

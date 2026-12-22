@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 const YUBIHSM_DEVICE_FINGERPRINT_LENGTH: usize = 32;
@@ -89,50 +90,41 @@ pub(crate) fn yubihsm_enroll_device(
     enrollment: YubiHsmEnrollment,
     trust_prefix: Option<&std::ffi::OsStr>,
 ) -> Result<(), Error> {
-    let fingerprint_len = unsafe { as_mut(fingerprint_len) }?;
+    // SAFETY: the caller supplies a separate exclusive count slot and
+    // fingerprint buffer of that capacity, or null for a size query.
+    let output = unsafe { Output::new(fingerprint, fingerprint_len) }?;
     with_session_context_mut(session_handle, |ctx| {
         let (slot_id, flags, logged_in) = ctx.session_details(session_handle)?;
         validate_yubihsm_enrollment(ctx, slot_id, flags, logged_in)?;
         let session = ctx._get_session(session_handle)?.1;
         let device_public_key = session.yubihsm_device_public_key()?;
         let digest = crate::yubihsm::trust::fingerprint_bytes(&device_public_key)?;
-        if fingerprint.is_null() {
-            *fingerprint_len = YUBIHSM_DEVICE_FINGERPRINT_LENGTH as CK_ULONG;
-            return Ok(());
-        }
-        if *fingerprint_len < YUBIHSM_DEVICE_FINGERPRINT_LENGTH as CK_ULONG {
-            *fingerprint_len = YUBIHSM_DEVICE_FINGERPRINT_LENGTH as CK_ULONG;
-            return Err(CKR_BUFFER_TOO_SMALL.into());
-        }
-
-        let installed = match enrollment {
-            YubiHsmEnrollment::PublicKey => ctx
-                .trust_store
-                .install_public_key(&device_public_key, trust_prefix)?,
-            YubiHsmEnrollment::Attestation { key_id, validation } => {
-                let attestation = session
-                    .yubihsm_command(&YubiHsmCommand::sign_attestation_certificate(0, key_id))?;
-                let device_certificate = session.yubihsm_command(&YubiHsmCommand::get_object(
-                    YubiHsmCommandCode::GetOpaque,
-                    key_id,
-                )?)?;
-                ctx.trust_store.install_attestation(
-                    &device_public_key,
-                    &attestation,
-                    &device_certificate,
-                    validation,
-                    trust_prefix,
-                )?
+        output.write_with(YUBIHSM_DEVICE_FINGERPRINT_LENGTH, || {
+            let installed = match enrollment {
+                YubiHsmEnrollment::PublicKey => ctx
+                    .trust_store
+                    .install_public_key(&device_public_key, trust_prefix)?,
+                YubiHsmEnrollment::Attestation { key_id, validation } => {
+                    let attestation = session.yubihsm_command(
+                        &YubiHsmCommand::sign_attestation_certificate(0, key_id),
+                    )?;
+                    let device_certificate = session.yubihsm_command(
+                        &YubiHsmCommand::get_object(YubiHsmCommandCode::GetOpaque, key_id)?,
+                    )?;
+                    ctx.trust_store.install_attestation(
+                        &device_public_key,
+                        &attestation,
+                        &device_certificate,
+                        validation,
+                        trust_prefix,
+                    )?
+                }
+            };
+            if installed != digest {
+                return Err(CKR_DEVICE_ERROR.into());
             }
-        };
-        if installed != digest {
-            return Err(CKR_DEVICE_ERROR.into());
-        }
-        unsafe {
-            ptr::copy_nonoverlapping(installed.as_ptr(), fingerprint, installed.len());
-        }
-        *fingerprint_len = installed.len() as CK_ULONG;
-        Ok(())
+            Ok(installed)
+        })
     })
 }
 

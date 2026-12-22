@@ -17,6 +17,42 @@ pub fn interface_list_checks_buffer_size() {
     assert_eq!(count, 4);
 }
 
+#[test]
+fn interface_list_writes_only_the_required_prefix() {
+    use crate::api::C_GetInterfaceList;
+    let mut count = 0;
+    assert_eq!(
+        C_GetInterfaceList(std::ptr::null_mut(), &mut count),
+        CKR_OK as CK_RV
+    );
+    assert_eq!(count, 4);
+    let sentinel = CK_INTERFACE {
+        pInterfaceName: std::ptr::null_mut(),
+        pFunctionList: std::ptr::null_mut(),
+        flags: 0,
+    };
+    let mut entries = [sentinel; 5];
+    count = 3;
+    assert_eq!(
+        C_GetInterfaceList(entries.as_mut_ptr(), &mut count),
+        CKR_BUFFER_TOO_SMALL as CK_RV
+    );
+    assert_eq!(count, 4);
+    assert!(entries.iter().all(|entry| entry.pFunctionList.is_null()));
+    count = 5;
+    assert_eq!(
+        C_GetInterfaceList(entries.as_mut_ptr(), &mut count),
+        CKR_OK as CK_RV
+    );
+    assert_eq!(count, 4);
+    assert!(
+        entries[..4]
+            .iter()
+            .all(|entry| !entry.pFunctionList.is_null())
+    );
+    assert!(entries[4].pFunctionList.is_null());
+}
+
 fn assert_get_interface_returns_requested_table(version: CK_VERSION) {
     let mut interface: CK_INTERFACE_PTR = ::std::ptr::null_mut();
     let mut version = version;
@@ -33,40 +69,33 @@ fn assert_get_interface_returns_requested_table(version: CK_VERSION) {
     );
     assert!(!interface.is_null());
 
+    // SAFETY: C_GetInterface returned a non-null static descriptor for this version.
+    let table = unsafe { (*interface).pFunctionList };
+    assert!(!table.is_null());
     match (version.major, version.minor) {
         (2, 40) => {
-            let function_list = unsafe { (*interface).pFunctionList as CK_FUNCTION_LIST_PTR };
-            assert!(!function_list.is_null());
-            assert_eq!(unsafe { (*function_list).version.major }, 2);
-            assert_eq!(unsafe { (*function_list).version.minor }, 40);
-            assert!(unsafe { (*function_list).C_GetFunctionList.is_some() });
+            // SAFETY: this version selects the matching static function list layout.
+            let list = unsafe { &*(table as CK_FUNCTION_LIST_PTR) };
+            assert_eq!(list.version.major, 2);
+            assert_eq!(list.version.minor, 40);
+            assert!(list.C_GetFunctionList.is_some());
         }
-        (3, 0) => {
-            let function_list = unsafe { (*interface).pFunctionList as CK_FUNCTION_LIST_3_0_PTR };
-            assert!(!function_list.is_null());
-            assert_eq!(unsafe { (*function_list).version.major }, 3);
-            assert_eq!(unsafe { (*function_list).version.minor }, 0);
-            assert!(unsafe { (*function_list).C_GetInterface.is_some() });
-            assert!(unsafe { (*function_list).C_MessageEncryptInit.is_some() });
-        }
-        (3, 1) => {
-            // PKCS #11 3.2 headers have no CK_FUNCTION_LIST_3_1 type; 3.1 uses
-            // the 3.0-shaped function list while reporting version 3.1.
-            let function_list = unsafe { (*interface).pFunctionList as CK_FUNCTION_LIST_3_0_PTR };
-            assert!(!function_list.is_null());
-            assert_eq!(unsafe { (*function_list).version.major }, 3);
-            assert_eq!(unsafe { (*function_list).version.minor }, 1);
-            assert!(unsafe { (*function_list).C_GetInterface.is_some() });
-            assert!(unsafe { (*function_list).C_MessageEncryptInit.is_some() });
+        (3, 0 | 1) => {
+            // SAFETY: PKCS #11 3.0 and 3.1 use the same table layout.
+            let list = unsafe { &*(table as CK_FUNCTION_LIST_3_0_PTR) };
+            assert_eq!(list.version.major, 3);
+            assert_eq!(list.version.minor, version.minor);
+            assert!(list.C_GetInterface.is_some());
+            assert!(list.C_MessageEncryptInit.is_some());
         }
         (3, 2) => {
-            let function_list = unsafe { (*interface).pFunctionList as CK_FUNCTION_LIST_3_2_PTR };
-            assert!(!function_list.is_null());
-            assert_eq!(unsafe { (*function_list).version.major }, 3);
-            assert_eq!(unsafe { (*function_list).version.minor }, 2);
-            assert!(unsafe { (*function_list).C_GetInterface.is_some() });
-            assert!(unsafe { (*function_list).C_EncapsulateKey.is_some() });
-            assert!(unsafe { (*function_list).C_UnwrapKeyAuthenticated.is_some() });
+            // SAFETY: this version selects the matching static function list layout.
+            let list = unsafe { &*(table as CK_FUNCTION_LIST_3_2_PTR) };
+            assert_eq!(list.version.major, 3);
+            assert_eq!(list.version.minor, 2);
+            assert!(list.C_GetInterface.is_some());
+            assert!(list.C_EncapsulateKey.is_some());
+            assert!(list.C_UnwrapKeyAuthenticated.is_some());
         }
         _ => panic!("unexpected supported version"),
     }

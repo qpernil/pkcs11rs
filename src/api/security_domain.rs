@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 #[repr(C)]
@@ -33,10 +34,12 @@ fn security_domain_put_scp03_key_set(
     replace_kvn: u8,
     keys: *const PKCS11RS_SCP03_KEY_SET,
 ) -> Result<(), Error> {
-    let keys = unsafe { _as_ref(keys) }?;
-    let enc = unsafe { keys.encKey.as_slice() }?;
-    let mac = unsafe { keys.macKey.as_slice() }?;
-    let dek = unsafe { keys.dekKey.as_slice() }?;
+    // SAFETY: The caller supplies a live key set and keeps all three
+    // counted key buffers readable until provisioning returns.
+    let [enc, mac, dek] = unsafe {
+        let keys = _as_ref(keys)?;
+        PKCS11RS_BYTE_BUFFER::read_three(&keys.encKey, &keys.macKey, &keys.dekKey)?
+    };
     if [enc, mac, dek].iter().any(|key| key.len() != 16) {
         return Err(CKR_KEY_SIZE_RANGE.into());
     }
@@ -128,32 +131,22 @@ fn security_domain_generate_scp11_key(
     public_key_len: CK_ULONG_PTR,
 ) -> Result<(), Error> {
     let required = security_domain::scp11_public_point_length(curve)?;
-    let public_key_len = unsafe { as_mut(public_key_len) }?;
+    // SAFETY: the caller supplies disjoint length and public-key outputs,
+    // with a null key pointer selecting a size query.
+    let output = unsafe { Output::new(public_key, public_key_len) }?;
     with_session_context_mut(session_handle, |ctx| {
         let slot_id = validate_security_domain_session(ctx, session_handle)?;
-        if public_key.is_null() {
-            *public_key_len = required as CK_ULONG;
-            return Ok(());
-        }
-        if *public_key_len < required as CK_ULONG {
-            *public_key_len = required as CK_ULONG;
-            return Err(CKR_BUFFER_TOO_SMALL.into());
-        }
-        let result = ctx
-            ._get_session(session_handle)?
-            .1
-            .security_domain_scp11_administration(&Scp11Administration::GenerateKey {
-                key_ref: security_domain::KeyRef { kid, kvn: new_kvn },
-                replace_kvn,
-                curve,
-            });
-        let generated = finish_security_domain_mutation(ctx, slot_id, result)?;
-        if generated.len() != required {
-            return Err(CKR_DEVICE_ERROR.into());
-        }
-        unsafe { ptr::copy_nonoverlapping(generated.as_ptr(), public_key, generated.len()) };
-        *public_key_len = generated.len() as CK_ULONG;
-        Ok(())
+        output.write_with(required, || {
+            let result = ctx
+                ._get_session(session_handle)?
+                .1
+                .security_domain_scp11_administration(&Scp11Administration::GenerateKey {
+                    key_ref: security_domain::KeyRef { kid, kvn: new_kvn },
+                    replace_kvn,
+                    curve,
+                });
+            finish_security_domain_mutation(ctx, slot_id, result)
+        })
     })
 }
 
@@ -175,6 +168,8 @@ ffi_entry_point! {
             Scp11Administration::PutPrivateKey {
                 key_ref: security_domain::KeyRef { kid, kvn: new_kvn },
                 replace_kvn,
+                // SAFETY: The caller keeps key readable for its declared length until this
+                // operation returns.
                 encoded: Zeroizing::new(match unsafe { from_raw_parts(key, key_len as usize) } {
                     Ok(key) => key.to_vec(),
                     Err(error) => return error.into(),
@@ -197,6 +192,8 @@ ffi_entry_point! {
                 2,
                 "PKCS11RS_SecurityDomainPutScp11PublicKey called for session {session_handle}, KID {kid}, new KVN {new_kvn}, replacement KVN {replace_kvn}"
             );
+        // SAFETY: The caller keeps key readable for its declared length until this operation
+        // returns.
         let key = match unsafe { from_raw_parts(key, key_len as usize) } {
             Ok(key) => key.to_vec(),
             Err(error) => return error.into(),
@@ -250,6 +247,8 @@ ffi_entry_point! {
                 2,
                 "PKCS11RS_SecurityDomainStoreScp11CaIssuer called for session {session_handle}, KID {kid}, KVN {kvn}"
             );
+        // SAFETY: The caller keeps subject_key_identifier readable for its declared length until
+        // this operation returns.
         let subject_key_identifier = match unsafe {
             from_raw_parts(subject_key_identifier, subject_key_identifier_len as usize)
         } {
@@ -321,8 +320,12 @@ fn copy_buffers(
     buffers: *const PKCS11RS_BYTE_BUFFER,
     count: CK_ULONG,
 ) -> Result<Vec<Vec<u8>>, Error> {
+    // SAFETY: The caller keeps buffers readable for its declared length until this operation
+    // returns.
     unsafe { from_raw_parts(buffers, count as usize) }?
         .iter()
+        // SAFETY: The caller keeps buffer readable for its declared length until this operation
+        // returns.
         .map(|buffer| unsafe { buffer.as_slice() }.map(|value| value.to_vec()))
         .collect()
 }

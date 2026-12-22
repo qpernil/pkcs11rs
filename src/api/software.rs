@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 const MIN_EXPORT_PASSWORD_LENGTH: usize = 8;
@@ -41,8 +42,14 @@ fn software_export_private_key(
     if !(MIN_EXPORT_PASSWORD_LENGTH..=MAX_EXPORT_PASSWORD_LENGTH).contains(&password_len) {
         return Err(CKR_PIN_LEN_RANGE.into());
     }
-    let password = Zeroizing::new(unsafe { from_raw_parts(password, password_len) }?.to_vec());
-    let output_len = unsafe { as_mut(encrypted_key_len) }?;
+    // SAFETY: the caller lends a readable password and separate exclusive
+    // length and export storage. Copy the password before borrowing the output.
+    let (password, output) = unsafe {
+        (
+            Zeroizing::new(from_raw_parts(password, password_len)?.to_vec()),
+            Output::new(encrypted_key, encrypted_key_len)?,
+        )
+    };
 
     with_session_context(session_handle, |ctx| {
         let (slot_id, _flags, logged_in) = ctx.session_details(session_handle)?;
@@ -61,24 +68,8 @@ fn software_export_private_key(
         }
 
         let required_len = crate::software_storage::encrypted_private_key_info_len(&object)?;
-        let required_len =
-            CK_ULONG::try_from(required_len).map_err(|_| Error::from(CKR_DEVICE_ERROR))?;
-        if encrypted_key.is_null() {
-            *output_len = required_len;
-            return Ok(());
-        }
-        if *output_len < required_len {
-            *output_len = required_len;
-            return Err(CKR_BUFFER_TOO_SMALL.into());
-        }
-        let encrypted =
-            crate::software_storage::export_encrypted_private_key_info(&object, password.as_ref())?;
-        if encrypted.len() != required_len as usize {
-            return Err(CKR_DEVICE_ERROR.into());
-        }
-        let output = unsafe { _from_raw_parts_mut(encrypted_key, encrypted.len()) }?;
-        output.copy_from_slice(encrypted.as_ref());
-        *output_len = required_len;
-        Ok(())
+        output.write_with(required_len, || {
+            crate::software_storage::export_encrypted_private_key_info(&object, password.as_ref())
+        })
     })
 }

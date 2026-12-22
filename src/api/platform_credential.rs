@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 const P256_PUBLIC_KEY_LENGTH: usize = 65;
@@ -33,18 +34,17 @@ ffi_entry_point! {
         public_key: CK_BYTE_PTR,
         public_key_len: CK_ULONG_PTR,
     ) -> CK_RV {
-        map((|| -> Result<(), Error> {
-            let name = platform_name(name, name_len)?;
-            let public_key_len = unsafe { as_mut(public_key_len) }?;
-            if public_key.is_null() {
-                *public_key_len = P256_PUBLIC_KEY_LENGTH as CK_ULONG;
-                return Ok(());
-            }
-            require_public_key_buffer(public_key_len)?;
-            let key = crate::platform_crypto::generate_platform_credential(name)
-                .map_err(platform_crypto_error)?;
-            copy_platform_public_key(&key, public_key, public_key_len)
-        })())
+        // SAFETY: the caller lends the name and distinct length and key
+        // outputs for this call. A null key pointer requests only the size.
+        map(unsafe {
+            platform_key_output(
+                name,
+                name_len,
+                public_key,
+                public_key_len,
+                crate::platform_crypto::generate_platform_credential,
+            )
+        })
     }
 }
 
@@ -55,18 +55,17 @@ ffi_entry_point! {
         public_key: CK_BYTE_PTR,
         public_key_len: CK_ULONG_PTR,
     ) -> CK_RV {
-        map((|| -> Result<(), Error> {
-            let name = platform_name(name, name_len)?;
-            let public_key_len = unsafe { as_mut(public_key_len) }?;
-            if public_key.is_null() {
-                *public_key_len = P256_PUBLIC_KEY_LENGTH as CK_ULONG;
-                return Ok(());
-            }
-            require_public_key_buffer(public_key_len)?;
-            let key = crate::platform_crypto::platform_credential_public_key(name)
-                .map_err(platform_crypto_error)?;
-            copy_platform_public_key(&key, public_key, public_key_len)
-        })())
+        // SAFETY: the caller lends the name and distinct length and key
+        // outputs for this call. A null key pointer requests only the size.
+        map(unsafe {
+            platform_key_output(
+                name,
+                name_len,
+                public_key,
+                public_key_len,
+                crate::platform_crypto::platform_credential_public_key,
+            )
+        })
     }
 }
 
@@ -76,28 +75,20 @@ ffi_entry_point! {
         credential_count: CK_ULONG_PTR,
     ) -> CK_RV {
         map((|| -> Result<(), Error> {
-            let credential_count = unsafe { as_mut(credential_count) }?;
+            // SAFETY: the caller lends distinct count and credential outputs.
+            // Credential records can be uninitialized until the list is written.
+            let output = unsafe { Output::new(credentials, credential_count) }?;
             let listed = crate::platform_crypto::list_platform_credentials()
                 .map_err(platform_crypto_error)?;
-            if credentials.is_null() {
-                *credential_count = listed.len() as CK_ULONG;
-                return Ok(());
-            }
-            if *credential_count < listed.len() as CK_ULONG {
-                *credential_count = listed.len() as CK_ULONG;
-                return Err(CKR_BUFFER_TOO_SMALL.into());
-            }
-            for (index, credential) in listed.iter().enumerate() {
+            output.write_list(&listed, |credential| {
                 let mut info = PKCS11RS_PLATFORM_CREDENTIAL_INFO {
                     ulAlgorithm: platform_algorithm(credential.algorithm),
                     ulNameLen: credential.name.len() as CK_ULONG,
                     ..Default::default()
                 };
                 info.name[..credential.name.len()].copy_from_slice(credential.name.as_bytes());
-                unsafe { credentials.add(index).write(info) };
-            }
-            *credential_count = listed.len() as CK_ULONG;
-            Ok(())
+                info
+            })
         })())
     }
 }
@@ -108,7 +99,8 @@ ffi_entry_point! {
         name_len: CK_ULONG,
     ) -> CK_RV {
         map((|| -> Result<(), Error> {
-            let name = platform_name(name, name_len)?;
+            // SAFETY: the caller keeps the name readable until deletion returns.
+            let name = platform_name(unsafe { from_raw_parts(name, name_len as usize) }?)?;
             crate::platform_crypto::delete_platform_credential(name)
                 .map_err(platform_crypto_error)
         })())
@@ -131,10 +123,15 @@ ffi_entry_point! {
         provisioning_result: CK_ULONG_PTR,
     ) -> CK_RV {
         map((|| -> Result<(), Error> {
-            let provisioning_result = unsafe { as_mut(provisioning_result) }?;
-            *provisioning_result = 0;
-            let credential_name = platform_name(credential_name, credential_name_len)?.to_owned();
-            let label = platform_label(label, label_len)?.to_owned();
+            // SAFETY: the caller lends both counted strings and an exclusive,
+            // disjoint result slot. Copy the strings before accessing the provider.
+            let (provisioning_result, credential_name, label) = unsafe {
+                let result = as_mut(provisioning_result)?;
+                *result = 0;
+                let name = platform_name(from_raw_parts(credential_name, credential_name_len as usize)?)?;
+                let label = platform_label(from_raw_parts(label, label_len as usize)?)?;
+                (result, name.to_owned(), label.to_owned())
+            };
             let authentication_key_id = u16::try_from(authentication_key_id)
                 .ok()
                 .filter(|id| *id != 0)
@@ -143,11 +140,17 @@ ffi_entry_point! {
                 .ok()
                 .filter(|domains| *domains != 0)
                 .ok_or(CKR_ARGUMENTS_BAD)?;
-            let capabilities = capability_bytes(capabilities, capabilities_len)?;
-            let delegated_capabilities = capability_bytes(
-                delegated_capabilities,
-                delegated_capabilities_len,
-            )?;
+            // SAFETY: both capability masks are readable for their declared
+            // lengths. Convert to fixed-size values before leaving this call.
+            let (capabilities, delegated_capabilities) = unsafe {
+                (
+                    capability_bytes(from_raw_parts(capabilities, capabilities_len as usize)?)?,
+                    capability_bytes(from_raw_parts(
+                        delegated_capabilities,
+                        delegated_capabilities_len as usize,
+                    )?)?,
+                )
+            };
 
             validate_provisioning_session(session_handle)?;
             let public_key = get_or_generate_platform_credential(&credential_name)?;
@@ -174,7 +177,10 @@ ffi_entry_point! {
         authentication_key_id: CK_ULONG,
     ) -> CK_RV {
         map((|| -> Result<(), Error> {
-            let credential_name = platform_name(credential_name, credential_name_len)?;
+            // SAFETY: the caller lends the name until unprovisioning returns.
+            let credential_name = platform_name(unsafe {
+                from_raw_parts(credential_name, credential_name_len as usize)
+            }?)?;
             let authentication_key_id = u16::try_from(authentication_key_id)
                 .ok()
                 .filter(|id| *id != 0)
@@ -191,16 +197,14 @@ ffi_entry_point! {
     }
 }
 
-fn platform_name<'a>(name: *const CK_UTF8CHAR, name_len: CK_ULONG) -> Result<&'a str, Error> {
-    let value = unsafe { from_raw_parts(name, name_len as usize) }?;
+fn platform_name(value: &[CK_UTF8CHAR]) -> Result<&str, Error> {
     let value = std::str::from_utf8(value).map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
     crate::platform_crypto::validate_platform_credential_name(value)
         .map_err(platform_crypto_error)?;
     Ok(value)
 }
 
-fn platform_label<'a>(label: *const CK_UTF8CHAR, label_len: CK_ULONG) -> Result<&'a str, Error> {
-    let value = unsafe { from_raw_parts(label, label_len as usize) }?;
+fn platform_label(value: &[CK_UTF8CHAR]) -> Result<&str, Error> {
     let value = std::str::from_utf8(value).map_err(|_| Error::from(CKR_ARGUMENTS_BAD))?;
     if value.is_empty() || value.len() > 40 || value.as_bytes().contains(&0) {
         return Err(CKR_ARGUMENTS_BAD.into());
@@ -208,20 +212,38 @@ fn platform_label<'a>(label: *const CK_UTF8CHAR, label_len: CK_ULONG) -> Result<
     Ok(value)
 }
 
-fn capability_bytes(value: *const CK_BYTE, length: CK_ULONG) -> Result<[u8; 8], Error> {
-    let value = unsafe { from_raw_parts(value, length as usize) }?;
+fn capability_bytes(value: &[CK_BYTE]) -> Result<[u8; 8], Error> {
     value.try_into().map_err(|_| CKR_ARGUMENTS_BAD.into())
 }
 
-fn require_public_key_buffer(public_key_len: &mut CK_ULONG) -> Result<(), Error> {
-    if *public_key_len < P256_PUBLIC_KEY_LENGTH as CK_ULONG {
-        *public_key_len = P256_PUBLIC_KEY_LENGTH as CK_ULONG;
-        return Err(CKR_BUFFER_TOO_SMALL.into());
-    }
-    Ok(())
+/// # Safety
+/// The name must be readable for its length. The length slot must be
+/// exclusive and any non-null output must cover the supplied capacity.
+/// Neither output may overlap the name or the other output.
+unsafe fn platform_key_output(
+    name: *const CK_UTF8CHAR,
+    name_len: CK_ULONG,
+    output: CK_BYTE_PTR,
+    output_len: CK_ULONG_PTR,
+    operation: fn(&str) -> Result<SoftwarePublicKey, crate::platform_crypto::PlatformCryptoError>,
+) -> Result<(), Error> {
+    // SAFETY: the caller lends the name and separate counted output
+    // through the operation. Validate the name before the output arguments.
+    let (name, output) = unsafe {
+        (
+            platform_name(from_raw_parts(name, name_len as usize)?)?,
+            Output::new(output, output_len)?,
+        )
+    };
+    output.write_with(P256_PUBLIC_KEY_LENGTH, || {
+        let key = operation(name).map_err(platform_crypto_error)?;
+        platform_public_key_bytes(&key).copied()
+    })
 }
 
-fn platform_public_key_bytes(key: &SoftwarePublicKey) -> Result<&[u8], Error> {
+fn platform_public_key_bytes(
+    key: &SoftwarePublicKey,
+) -> Result<&[u8; P256_PUBLIC_KEY_LENGTH], Error> {
     let SoftwarePublicKey::Ec {
         curve: EcCurve::P256,
         uncompressed,
@@ -229,21 +251,13 @@ fn platform_public_key_bytes(key: &SoftwarePublicKey) -> Result<&[u8], Error> {
     else {
         return Err(CKR_KEY_TYPE_INCONSISTENT.into());
     };
-    if uncompressed.len() != P256_PUBLIC_KEY_LENGTH || uncompressed.first() != Some(&0x04) {
+    if uncompressed.first() != Some(&0x04) {
         return Err(CKR_DEVICE_ERROR.into());
     }
-    Ok(uncompressed)
-}
-
-fn copy_platform_public_key(
-    key: &SoftwarePublicKey,
-    output: CK_BYTE_PTR,
-    output_len: &mut CK_ULONG,
-) -> Result<(), Error> {
-    let bytes = platform_public_key_bytes(key)?;
-    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), output, bytes.len()) };
-    *output_len = bytes.len() as CK_ULONG;
-    Ok(())
+    uncompressed
+        .as_slice()
+        .try_into()
+        .map_err(|_| CKR_DEVICE_ERROR.into())
 }
 
 fn platform_algorithm(algorithm: crate::platform_crypto::PlatformCredentialAlgorithm) -> CK_ULONG {

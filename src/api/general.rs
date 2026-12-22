@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 pub(super) fn session_function_not_supported(session_handle: CK_SESSION_HANDLE) -> CK_RV {
@@ -50,8 +51,12 @@ fn validate_initialize_args(init_args: CK_VOID_PTR) -> Result<Option<JsonConfigu
         return Ok(None);
     }
 
+    // SAFETY: The caller keeps init_args initialized and immutable for the call. The helper
+    // checks alignment.
     let args = unsafe { _as_ref(init_args.cast::<CK_C_INITIALIZE_ARGS>()) }?;
     let configuration =
+        // SAFETY: C_Initialize accepts a null reserved field or a caller-owned string valid
+        // until initialization returns.
         match unsafe { JsonConfiguration::from_reserved(args.pReserved) }.map_err(CK_RV::from)? {
             ReservedConfiguration::Empty | ReservedConfiguration::Opaque => None,
             ReservedConfiguration::Json(configuration) => Some(*configuration),
@@ -137,6 +142,8 @@ ffi_entry_point! {
     pub fn C_GetFunctionList(
         function_list: *mut *mut CK_FUNCTION_LIST,
     ) -> CK_RV {
+        // SAFETY: The caller provides an exclusive result pointer slot.
+        // The returned table is static and remains valid after the call.
         unsafe {
             log!(2, "C_GetFunctionList called with {:?}", function_list);
             match as_mut(function_list) {
@@ -153,6 +160,8 @@ ffi_entry_point! {
 }
 
 fn get_info(info_ptr: CK_INFO_PTR) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to info_ptr during this call. The helper checks
+    // null and alignment.
     with_context(|ctx| ctx.get_info(unsafe { as_mut(info_ptr) }?))
 }
 
@@ -193,24 +202,17 @@ ffi_entry_point! {
     ) -> CK_RV {
         log!(2, "C_GetSlotList called with {:?}", (token_present, slot_list, count));
         map::<(), Error>((|| {
-            let count = unsafe { as_mut(count) }?;
-            let keys = get_slot_list(token_present != 0)?;
-            if slot_list.is_null() {
-                *count = keys.len() as CK_ULONG;
-                return Ok(());
-            }
-            if *count < keys.len() as CK_ULONG {
-                *count = keys.len() as CK_ULONG;
-                return Err(CKR_BUFFER_TOO_SMALL.into());
-            }
-            unsafe { _from_raw_parts_mut(slot_list, keys.len()) }?.copy_from_slice(&keys);
-            *count = keys.len() as CK_ULONG;
-            Ok(())
+            // SAFETY: the caller lends a count slot and separate storage
+            // for that many slot IDs, or a null pointer for a size query.
+            let output = unsafe { Output::new(slot_list, count) }?;
+            output.write(&get_slot_list(token_present != 0)?)
         })())
     }
 }
 
 fn get_slot_info(slotID: CK_SLOT_ID, info_ptr: CK_SLOT_INFO_PTR) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to info_ptr during this call. The helper checks
+    // null and alignment.
     let info = unsafe { as_mut(info_ptr) }?;
     with_slot_context(slotID, |ctx| ctx.get_slot(slotID)?.get_slot_info(info))
 }
@@ -226,6 +228,8 @@ ffi_entry_point! {
 }
 
 pub(crate) fn get_token_info(slotID: CK_SLOT_ID, info_ptr: CK_TOKEN_INFO_PTR) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to info_ptr during this call. The helper checks
+    // null and alignment.
     let info = unsafe { as_mut(info_ptr) }?;
     with_slot_context_mut(slotID, |ctx| {
         let slot = ctx.get_present_slot(slotID)?;

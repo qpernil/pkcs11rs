@@ -1,3 +1,4 @@
+use super::output::Output;
 use crate::*;
 
 const HSMAUTH_P256_PUBLIC_KEY_LENGTH: usize = 65;
@@ -23,7 +24,11 @@ ffi_entry_point! {
             management_password_len,
             label,
             label_len,
+            // SAFETY: The caller keeps enc_key readable for its declared length until this
+            // operation returns.
             unsafe { from_raw_parts(enc_key, enc_key_len as usize) },
+            // SAFETY: The caller keeps mac_key readable for its declared length until this
+            // operation returns.
             unsafe { from_raw_parts(mac_key, mac_key_len as usize) },
             credential_password,
             credential_password_len,
@@ -118,6 +123,8 @@ ffi_entry_point! {
         public_key_len: CK_ULONG_PTR,
     ) -> CK_RV {
         map((|| {
+            // SAFETY: The caller keeps private_key readable for its declared length until this
+            // operation returns.
             let private_key = unsafe { from_raw_parts(private_key, private_key_len as usize) }?;
             if private_key.len() != 32 {
                 return Err(CKR_KEY_SIZE_RANGE.into());
@@ -218,39 +225,26 @@ fn hsmauth_put_asymmetric(
     public_key: CK_BYTE_PTR,
     public_key_len: CK_ULONG_PTR,
 ) -> Result<(), Error> {
-    let public_key_len = unsafe { as_mut(public_key_len) }?;
+    // SAFETY: the caller lends the exclusive length slot and disjoint
+    // public-key output of that capacity, or null for a size query.
+    let output = unsafe { Output::new(public_key, public_key_len) }?;
     hsmauth_validate_session_handle(session_handle)?;
-    if public_key.is_null() {
-        *public_key_len = HSMAUTH_P256_PUBLIC_KEY_LENGTH as CK_ULONG;
-        return Ok(());
-    }
-    if *public_key_len < HSMAUTH_P256_PUBLIC_KEY_LENGTH as CK_ULONG {
-        *public_key_len = HSMAUTH_P256_PUBLIC_KEY_LENGTH as CK_ULONG;
-        return Err(CKR_BUFFER_TOO_SMALL.into());
-    }
-
-    let label = hsmauth_utf8(label, label_len)?;
-    let credential_password = hsmauth_password(credential_password, credential_password_len)?;
-    let touch_required = hsmauth_bool(touch_required)?;
-    let value = hsmauth_mutation(
-        session_handle,
-        management_password,
-        management_password_len,
-        HsmAuthAdministration::PutAsymmetric {
-            label,
-            private_key,
-            credential_password: credential_password.as_slice(),
-            touch_required,
-        },
-    )?;
-    if value.len() != HSMAUTH_P256_PUBLIC_KEY_LENGTH {
-        return Err(CKR_DEVICE_ERROR.into());
-    }
-    unsafe {
-        ptr::copy_nonoverlapping(value.as_ptr(), public_key, value.len());
-    }
-    *public_key_len = value.len() as CK_ULONG;
-    Ok(())
+    output.write_with(HSMAUTH_P256_PUBLIC_KEY_LENGTH, || {
+        let label = hsmauth_utf8(label, label_len)?;
+        let credential_password = hsmauth_password(credential_password, credential_password_len)?;
+        let touch_required = hsmauth_bool(touch_required)?;
+        hsmauth_mutation(
+            session_handle,
+            management_password,
+            management_password_len,
+            HsmAuthAdministration::PutAsymmetric {
+                label,
+                private_key,
+                credential_password: credential_password.as_slice(),
+                touch_required,
+            },
+        )
+    })
 }
 
 ffi_entry_point! {
@@ -398,6 +392,8 @@ fn validate_hsmauth_session(
 }
 
 fn hsmauth_utf8<'a>(value: *const CK_UTF8CHAR, value_len: CK_ULONG) -> Result<&'a str, Error> {
+    // SAFETY: The caller keeps value readable for its declared length until this operation
+    // returns.
     std::str::from_utf8(unsafe { from_raw_parts(value, value_len as usize) }?)
         .map_err(|_| CKR_ARGUMENTS_BAD.into())
 }

@@ -117,6 +117,7 @@ pub(crate) fn mechanism_name(type_: CK_MECHANISM_TYPE) -> Option<&'static std::f
         ($($mechanism:ident),+ $(,)?) => {
             match type_ {
                 $(value if value == $mechanism as CK_MECHANISM_TYPE => {
+                    // SAFETY: the identifier has no NUL and concat! adds exactly one terminator.
                     Some(unsafe {
                         std::ffi::CStr::from_bytes_with_nul_unchecked(
                             concat!(stringify!($mechanism), "\0").as_bytes()
@@ -1643,27 +1644,17 @@ pub(crate) fn get_mechanism_list(
     mechanism_list: *mut CK_MECHANISM_TYPE,
     count: CK_ULONG_PTR,
 ) -> Result<(), Error> {
-    let count = unsafe { as_mut(count) }?;
+    // SAFETY: count and the optional counted mechanism array are
+    // exclusive, disjoint outputs for this call.
+    let output = unsafe { crate::api::output::Output::new(mechanism_list, count) }?;
     with_slot_context_mut(slotID, |ctx| {
         let mechanisms = ctx.get_present_slot(slotID)?.mechanisms();
-
-        let required = mechanisms.len() as CK_ULONG;
-        if mechanism_list.is_null() {
-            *count = required;
-            log!(2, "C_GetMechanismList returning {:?}", *count);
-            return Ok(());
-        }
-        if *count < required {
-            *count = required;
-            return Err(CKR_BUFFER_TOO_SMALL.into());
-        }
-
-        let list = unsafe { crate::_from_raw_parts_mut(mechanism_list, mechanisms.len()) }?;
-        for (slot, mechanism) in list.iter_mut().zip(mechanisms.iter()) {
-            *slot = mechanism.type_;
-        }
-        *count = required;
-        log!(2, "C_GetMechanismList returning {:?}", list);
+        output.write_list(&mechanisms, |mechanism| mechanism.type_)?;
+        log!(
+            2,
+            "C_GetMechanismList returning {} entries",
+            mechanisms.len()
+        );
         Ok(())
     })
 }
@@ -1688,6 +1679,8 @@ pub(crate) fn get_mechanism_info(
     type_: CK_MECHANISM_TYPE,
     info_ptr: CK_MECHANISM_INFO_PTR,
 ) -> Result<(), Error> {
+    // SAFETY: The caller grants exclusive access to info_ptr during this call. The helper checks
+    // null and alignment.
     let info = unsafe { as_mut(info_ptr) }?;
     with_slot_context_mut(slotID, |ctx| {
         let mechanisms = ctx.get_present_slot(slotID)?.mechanisms();
@@ -1799,6 +1792,8 @@ mod name_tests {
         let name = PKCS11RS_GetMechanismName(CKM_SHA256 as CK_MECHANISM_TYPE);
         assert!(!name.is_null());
         assert_eq!(
+            // SAFETY: The name query returns a static NUL-terminated constant for this
+            // recognized value.
             unsafe { std::ffi::CStr::from_ptr(name) }.to_bytes(),
             b"CKM_SHA256"
         );
