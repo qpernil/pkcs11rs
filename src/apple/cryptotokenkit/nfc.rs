@@ -1,13 +1,11 @@
 use super::card::{discover_card_identity, resolve_card};
 use super::worker::AppleCcidWorker;
-use super::{CcidConnector, DEFAULT_TIMEOUT, load_crypto_token_kit, nfc_diagnostic};
+use super::{CcidConnector, DEFAULT_TIMEOUT, named_slot, nfc_diagnostic, slot_manager, slot_state};
 use crate::device::{DeviceIdentity, DeviceOperationLifecycle};
 use crate::*;
 use block2::RcBlock;
 use objc2::{rc::Retained, rc::autoreleasepool};
-use objc2_crypto_token_kit::{
-    TKErrorCode, TKSmartCardSlotManager, TKSmartCardSlotNFCSession, TKSmartCardSlotState,
-};
+use objc2_crypto_token_kit::{TKErrorCode, TKSmartCardSlotNFCSession, TKSmartCardSlotState};
 use objc2_foundation::{NSError, NSString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak, mpsc};
@@ -51,6 +49,7 @@ impl NfcSessionGuard {
     fn update_message_checked(&self, message: &str) -> Result<(), Error> {
         autoreleasepool(|_| {
             let message = NSString::from_str(message);
+            // SAFETY: The retained NFC session and NSString remain live through the update.
             unsafe { self.session.updateWithMessage_error(&message) }.map_err(|error| {
                 nfc_diagnostic(format_args!(
                     "NFC session {}: message update failed: domain={} code={} description={}",
@@ -88,6 +87,8 @@ impl Drop for NfcSessionGuard {
             self.created.elapsed().as_millis(),
             std::thread::panicking()
         ));
+        // SAFETY: The session guard owns this live session and pairs teardown with its
+        // successful start.
         unsafe { self.session.endSession() };
         nfc_diagnostic(format_args!("NFC session {}: endSession returned", self.id));
     }
@@ -128,8 +129,8 @@ impl SharedNfcSession {
 }
 
 fn create_nfc_session(message: &str) -> Result<(NfcSessionGuard, String), Error> {
-    load_crypto_token_kit()?;
-    let manager = unsafe { TKSmartCardSlotManager::defaultManager() }.ok_or(CKR_DEVICE_ERROR)?;
+    let manager = slot_manager()?.ok_or(CKR_DEVICE_ERROR)?;
+    // SAFETY: The manager came from a successful defaultManager lookup.
     if !unsafe { manager.isNFCSupported() } {
         return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
     }
@@ -137,6 +138,8 @@ fn create_nfc_session(message: &str) -> Result<(NfcSessionGuard, String), Error>
     let (sender, receiver) = mpsc::sync_channel(1);
     let completion = RcBlock::new(
         move |session: *mut TKSmartCardSlotNFCSession, error: *mut NSError| {
+            // SAFETY: The completion arguments are live or nil. Retain before sending them
+            // beyond the callback.
             let result = unsafe {
                 let Some(session) = Retained::retain(session) else {
                     let return_value = Retained::retain(error)
@@ -173,6 +176,8 @@ fn create_nfc_session(message: &str) -> Result<(NfcSessionGuard, String), Error>
     );
     autoreleasepool(|_| {
         let prompt = NSString::from_str(message);
+        // SAFETY: The manager and prompt are live and the completion block owns its captured
+        // sender.
         unsafe { manager.createNFCSlotWithMessage_completion(Some(&prompt), &completion) };
     });
     receiver
@@ -220,20 +225,21 @@ struct NfcTransportState {
 
 impl NfcTransportState {
     fn take_session(&mut self, reason: &'static str) -> Option<SharedNfcSession> {
-        self.session.take().map(|session| {
+        self.session.take().inspect(|session| {
             session.set_close_reason(reason);
             nfc_diagnostic(format_args!(
                 "NFC session {}: releasing generation={}; operation_active={}; slot={:?}; reason={reason}",
                 session.id, self.generation, self.operation_active, self.slot_name
             ));
-            session
         })
     }
 }
 
+type WorkerRef = Weak<OnceLock<Result<AppleCcidWorker, CK_RV>>>;
+
 pub(crate) struct NfcTransport {
     state: Mutex<NfcTransportState>,
-    worker: Mutex<Option<Weak<OnceLock<Result<AppleCcidWorker, CK_RV>>>>>,
+    worker: Mutex<Option<WorkerRef>>,
     present: Arc<AtomicBool>,
     acquire: Mutex<()>,
     wake: Condvar,
@@ -256,7 +262,7 @@ impl std::fmt::Debug for NfcTransport {
 }
 
 impl NfcTransport {
-    pub(super) fn bind_worker(&self, worker: Weak<OnceLock<Result<AppleCcidWorker, CK_RV>>>) {
+    pub(super) fn bind_worker(&self, worker: WorkerRef) {
         if let Ok(mut bound) = self.worker.lock() {
             *bound = Some(worker);
         }
@@ -571,10 +577,10 @@ impl NfcTransport {
 
     fn latch_cancellation(&self, error: Error) -> CK_RV {
         let error = CK_RV::from(error);
-        if error == CKR_FUNCTION_CANCELED as CK_RV {
-            if let Ok(mut state) = self.state.lock() {
-                state.cancel_retry_after = Some(Instant::now() + NFC_CANCEL_COOLDOWN);
-            }
+        if error == CKR_FUNCTION_CANCELED as CK_RV
+            && let Ok(mut state) = self.state.lock()
+        {
+            state.cancel_retry_after = Some(Instant::now() + NFC_CANCEL_COOLDOWN);
         }
         error
     }
@@ -658,20 +664,20 @@ impl DeviceOperationLifecycle for NfcTransport {
             state.deadline = None;
             state.missing_since = None;
             let message = Self::operation_display_message(&state);
-            if let Some(session) = &state.session {
-                if session.update_message_checked(&message).is_err() {
-                    // This session was usable when the preceding operation went
-                    // idle. A failure first observed by a new operation therefore
-                    // represents an idle cancellation; the new operation is an
-                    // explicit request to acquire another NFC session.
-                    ended = state.take_session("new operation found an inactive NFC session");
-                    nfc_diagnostic(format_args!(
-                        "new operation found an inactive NFC slot session; releasing it"
-                    ));
-                    state.slot_name = None;
-                    state.verified_generation = None;
-                    self.present.store(false, Ordering::Release);
-                }
+            if let Some(session) = &state.session
+                && session.update_message_checked(&message).is_err()
+            {
+                // This session was usable when the preceding operation went
+                // idle. A failure first observed by a new operation therefore
+                // represents an idle cancellation; the new operation is an
+                // explicit request to acquire another NFC session.
+                ended = state.take_session("new operation found an inactive NFC session");
+                nfc_diagnostic(format_args!(
+                    "new operation found an inactive NFC slot session; releasing it"
+                ));
+                state.slot_name = None;
+                state.verified_generation = None;
+                self.present.store(false, Ordering::Release);
             }
         }
         self.wake.notify_all();
@@ -718,10 +724,10 @@ fn nfc_slot_has_valid_card(slot_name: &str) -> bool {
 }
 
 fn nfc_slot_state(slot_name: &str) -> Option<TKSmartCardSlotState> {
-    autoreleasepool(|_| unsafe {
-        let manager = TKSmartCardSlotManager::defaultManager()?;
-        let name = NSString::from_str(slot_name);
-        manager.slotNamed(&name).map(|slot| slot.state())
+    autoreleasepool(|_| {
+        let manager = slot_manager().ok()??;
+        let slot = named_slot(&manager, &NSString::from_str(slot_name))?;
+        Some(slot_state(&slot))
     })
 }
 

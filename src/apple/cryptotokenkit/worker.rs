@@ -45,12 +45,12 @@ impl ActiveCardSession {
         }
     }
 
-    fn card(&self) -> &TKSmartCard {
+    fn card(&self) -> Result<&TKSmartCard, CK_RV> {
         self.nested
             .inner
             .as_ref()
-            .expect("active card session")
-            .card()
+            .map(OwnedSessionGuard::card)
+            .ok_or(CKR_DEVICE_ERROR as CK_RV)
     }
 
     fn nfc_session_id(&self) -> Option<u64> {
@@ -124,6 +124,11 @@ impl AppleCcidWorker {
             .map_err(|_| Error::from(CKR_DEVICE_ERROR))?
             .map_err(Error::from)
     }
+}
+
+fn mark_sensitive(card: &TKSmartCard) {
+    // SAFETY: the worker owns the live card and serializes session changes.
+    unsafe { card.setSensitive(true) };
 }
 
 fn run_worker(
@@ -239,7 +244,7 @@ fn run_worker(
                     }
                     if active_session.is_none() {
                         let current = card.as_ref().ok_or(CKR_DEVICE_REMOVED as CK_RV)?;
-                        unsafe { current.setSensitive(true) };
+                        mark_sensitive(current);
                         begin_session(current, timeout)?;
                         active_session = Some(ActiveCardSession::new(current.clone(), nfc_session));
                     }
@@ -247,7 +252,7 @@ fn run_worker(
                         active_session
                             .as_ref()
                             .ok_or(CKR_DEVICE_ERROR as CK_RV)?
-                            .card(),
+                            .card()?,
                         &command,
                         timeout,
                     )
@@ -303,7 +308,7 @@ fn prepare_nfc_card(
         }
         *active_session = None;
         let current = card.as_deref().ok_or(CKR_DEVICE_REMOVED as CK_RV)?;
-        unsafe { current.setSensitive(true) };
+        mark_sensitive(current);
         let identity = discover_card_identity(current, timeout)?;
         if nfc.verify_serial(prepared.generation, identity.serial.as_deref())? {
             return Ok((changed, prepared.session));

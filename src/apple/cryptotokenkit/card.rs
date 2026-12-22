@@ -2,22 +2,22 @@ use super::nfc_diagnostic;
 use crate::*;
 use block2::RcBlock;
 use objc2::{rc::Retained, rc::autoreleasepool, runtime::Bool};
-use objc2_crypto_token_kit::{TKErrorCode, TKSmartCard, TKSmartCardSlotManager};
+use objc2_crypto_token_kit::{TKErrorCode, TKSmartCard};
 use objc2_foundation::{NSData, NSError, NSString};
 use std::sync::mpsc;
 
 pub(super) fn resolve_card(reader_name: &str) -> Result<Retained<TKSmartCard>, CK_RV> {
-    autoreleasepool(|_| unsafe {
-        let manager = TKSmartCardSlotManager::defaultManager().ok_or(CKR_DEVICE_ERROR as CK_RV)?;
+    autoreleasepool(|_| {
+        let manager = super::slot_manager()?.ok_or(CKR_DEVICE_ERROR as CK_RV)?;
         let reader_name = NSString::from_str(reader_name);
-        let slot = manager
-            .slotNamed(&reader_name)
-            .ok_or(CKR_DEVICE_REMOVED as CK_RV)?;
-        slot.makeSmartCard().ok_or(CKR_DEVICE_REMOVED as CK_RV)
+        let slot = super::named_slot(&manager, &reader_name).ok_or(CKR_DEVICE_REMOVED as CK_RV)?;
+        // SAFETY: the retained slot is live and the nullable card is checked.
+        unsafe { slot.makeSmartCard() }.ok_or(CKR_DEVICE_REMOVED as CK_RV)
     })
 }
 
 pub(super) fn card_is_valid(card: &TKSmartCard) -> bool {
+    // SAFETY: The borrowed card lives through the read-only validity query.
     unsafe { card.valid() }
 }
 
@@ -36,10 +36,13 @@ pub(super) fn begin_session(card: &TKSmartCard, timeout: Duration) -> Result<(),
         let result = if success.as_bool() {
             Ok(())
         } else {
+            // SAFETY: CryptoTokenKit supplies a nullable NSError valid for the duration of this
+            // callback.
             Err(tk_error_rv(unsafe { error.as_ref() }))
         };
         let _ = sender.try_send(result);
     });
+    // SAFETY: The card is retained and the owned reply block captures the channel by value.
     unsafe { card.beginSessionWithReply(&reply) };
     match receiver.recv_timeout(timeout) {
         Ok(Ok(())) => {
@@ -57,22 +60,18 @@ pub(super) fn begin_session(card: &TKSmartCard, timeout: Duration) -> Result<(),
     }
 }
 
-pub(super) struct SessionGuard<'a>(&'a TKSmartCard);
+pub(super) struct SessionGuard<T: std::ops::Deref<Target = TKSmartCard>>(T);
 
-impl<'a> SessionGuard<'a> {
-    pub(super) fn new(card: &'a TKSmartCard) -> Self {
-        Self(card)
-    }
-}
-
-impl Drop for SessionGuard<'_> {
+impl<T: std::ops::Deref<Target = TKSmartCard>> Drop for SessionGuard<T> {
     fn drop(&mut self) {
         nfc_diagnostic(format_args!("smart-card session ended"));
+        // SAFETY: the borrowed or retained card stays live through teardown
+        // and this unique guard pairs one end with one successful begin.
         unsafe { self.0.endSession() };
     }
 }
 
-pub(super) struct OwnedSessionGuard(Retained<TKSmartCard>);
+pub(super) type OwnedSessionGuard = SessionGuard<Retained<TKSmartCard>>;
 
 impl OwnedSessionGuard {
     pub(super) fn new(card: Retained<TKSmartCard>) -> Self {
@@ -81,13 +80,6 @@ impl OwnedSessionGuard {
 
     pub(super) fn card(&self) -> &TKSmartCard {
         &self.0
-    }
-}
-
-impl Drop for OwnedSessionGuard {
-    fn drop(&mut self) {
-        nfc_diagnostic(format_args!("smart-card session ended"));
-        unsafe { self.0.endSession() };
     }
 }
 
@@ -100,8 +92,10 @@ pub(super) fn transmit_card(
         let request = NSData::with_bytes(command);
         let (sender, receiver) = mpsc::sync_channel(1);
         let reply = RcBlock::new(move |response: *mut NSData, error: *mut NSError| {
-            let response = unsafe { response.as_ref() }.map(NSData::to_vec);
-            let error = unsafe { error.as_ref() };
+            // SAFETY: CryptoTokenKit lends both nullable objects until this
+            // callback returns. Only the owned response bytes leave the callback.
+            let (response, error) = unsafe { (response.as_ref(), error.as_ref()) };
+            let response = response.map(NSData::to_vec);
             let result = match response {
                 Some(response) => Ok(response),
                 None => {
@@ -119,6 +113,8 @@ pub(super) fn transmit_card(
             };
             let _ = sender.try_send(result);
         });
+        // SAFETY: The active session holds the card and the owned request and reply block
+        // survive submission.
         unsafe { card.transmitRequest_reply(&request, &reply) };
         match receiver.recv_timeout(timeout) {
             Ok(result) => result,
@@ -182,7 +178,7 @@ pub(super) fn discover_card_identity(
     timeout: Duration,
 ) -> Result<crate::yubikey::DeviceInfo, CK_RV> {
     begin_session(card, timeout)?;
-    let _session = SessionGuard::new(card);
+    let _session = SessionGuard(card);
     crate::YubiKeyClient
         .discover(&DirectCardConnector { card, timeout })
         .map_err(CK_RV::from)

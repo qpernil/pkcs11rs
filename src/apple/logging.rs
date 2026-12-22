@@ -110,6 +110,7 @@ impl Drop for AppleWriter {
 }
 
 fn os_log_with_type(log: *mut c_void, log_type: u8, message: *const c_char) {
+    // SAFETY: apple_log retains the non-null OS log handle for the process lifetime.
     if !unsafe { os_log_type_enabled(log, log_type) } {
         return;
     }
@@ -122,6 +123,8 @@ fn os_log_with_type(log: *mut c_void, log_type: u8, message: *const c_char) {
     buffer[..4].copy_from_slice(&[2, 1, 0x22, 8]);
     buffer[4..].copy_from_slice(&(message as usize).to_ne_bytes());
 
+    // SAFETY: The format above matches the encoded buffer and the caller keeps the C string live
+    // through this call.
     unsafe {
         _os_log_impl(
             std::ptr::addr_of!(__dso_handle).cast_mut().cast::<c_void>(),
@@ -145,6 +148,8 @@ fn apple_log(target: &str) -> Option<usize> {
         return Some(*log);
     }
     let category = CString::new(target).ok()?;
+    // SAFETY: The subsystem literal and category CString are terminated and live through
+    // creation.
     let log = unsafe {
         os_log_create(
             APPLE_LOG_SUBSYSTEM.as_ptr().cast::<c_char>(),

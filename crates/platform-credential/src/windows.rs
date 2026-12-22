@@ -32,6 +32,7 @@ impl WindowsPlatformCryptoProvider {
         let name = wide(self.name);
         let mut handle = Handle(0);
         check(
+            // SAFETY: The terminated provider name and empty handle slot live through the call.
             unsafe { NCryptOpenStorageProvider(&mut handle.0, name.as_ptr(), 0) },
             "open provider",
         )?;
@@ -86,6 +87,7 @@ impl WindowsPlatformCryptoProvider {
         let name = wide(&format!("{KEY_PREFIX}{name}"));
         let mut key = Handle(0);
         check(
+            // SAFETY: The provider is live, the name terminated and the output handle exclusive.
             unsafe { NCryptOpenKey(provider.0, &mut key.0, name.as_ptr(), 0, SILENT) },
             "open key",
         )?;
@@ -104,6 +106,7 @@ impl WindowsPlatformCryptoProvider {
         // This is destruction of a named key, not private-key use. Keep silent
         // flags on open/agreement and use PCP's zero-flags deletion contract.
         let flags = if self.require_hardware { 0 } else { SILENT };
+        // SAFETY: The handle is owned here and disarmed immediately on successful deletion.
         check(unsafe { NCryptDeleteKey(key.0, flags) }, "delete key")?;
         key.0 = 0; // Successful deletion also frees the native handle.
         Ok(())
@@ -133,6 +136,7 @@ impl AuthenticationCredentialStore for WindowsPlatformCryptoProvider {
         let mut key = Handle(0);
         // No overwrite flag: creation must never replace an existing identity.
         check(
+            // SAFETY: The provider and terminated names outlive the call into the empty key slot.
             unsafe {
                 NCryptCreatePersistedKey(
                     provider.0,
@@ -148,6 +152,7 @@ impl AuthenticationCredentialStore for WindowsPlatformCryptoProvider {
         set_u32(&key, NCRYPT_EXPORT_POLICY_PROPERTY, 0, "export policy")?;
         let (usage_property, usage_value, description) = self.key_usage_policy();
         set_u32(&key, usage_property, usage_value, description)?;
+        // SAFETY: The unfinalized key is uniquely owned and its provider remains live.
         check(unsafe { NCryptFinalizeKey(key.0, SILENT) }, "finalize key")?;
         let result = (|| {
             self.validate_key_policy(&key)?;
@@ -171,6 +176,7 @@ impl AuthenticationCredentialStore for WindowsPlatformCryptoProvider {
         let mut result = Vec::new();
         loop {
             let mut entry = ptr::null_mut();
+            // SAFETY: The provider stays live and CNG owns the enumeration state between calls.
             let status = unsafe {
                 NCryptEnumKeys(provider.0, ptr::null(), &mut entry, &mut state.0, SILENT)
             };
@@ -182,9 +188,9 @@ impl AuthenticationCredentialStore for WindowsPlatformCryptoProvider {
             if entry.is_null() {
                 return Err(backend_error("enumeration returned no key"));
             }
-            // NCrypt owns both terminated UTF-16 strings until the entry is freed.
-            let native_name = unsafe { read_wide((*entry).pszName) }?;
-            let algorithm = unsafe { read_wide((*entry).pszAlgid) }?;
+            // SAFETY: NCrypt owns both terminated strings until _entry drops.
+            let (native_name, algorithm) =
+                unsafe { (read_wide((*entry).pszName)?, read_wide((*entry).pszAlgid)?) };
             let Some(name) = native_name.strip_prefix(KEY_PREFIX) else {
                 continue;
             };
@@ -246,6 +252,7 @@ impl EcdhCredential for WindowsEcdhCredential {
         }
         let mut public = Handle(0);
         check(
+            // SAFETY: The provider and exact-length ECC blob are live, with a fresh output slot.
             unsafe {
                 NCryptImportKey(
                     provider.0,
@@ -262,45 +269,13 @@ impl EcdhCredential for WindowsEcdhCredential {
         )?;
         let mut agreed = Handle(0);
         check(
+            // SAFETY: Both keys remain live and agreed owns the output handle on success.
             unsafe { NCryptSecretAgreement(key.0, public.0, &mut agreed.0, SILENT) },
             "ECDH agreement",
         )?;
-        let mut size = 0;
-        check(
-            unsafe {
-                NCryptDeriveKey(
-                    agreed.0,
-                    BCRYPT_KDF_RAW_SECRET,
-                    ptr::null(),
-                    ptr::null_mut(),
-                    0,
-                    &mut size,
-                    0,
-                )
-            },
-            "query ECDH secret length",
-        )?;
-        if size != 32 {
-            return Err(backend_error("unexpected P-256 secret length"));
-        }
+        derive_secret(&agreed, None)?;
         let mut secret = Zeroizing::new(vec![0; 32]);
-        check(
-            unsafe {
-                NCryptDeriveKey(
-                    agreed.0,
-                    BCRYPT_KDF_RAW_SECRET,
-                    ptr::null(),
-                    secret.as_mut_ptr(),
-                    32,
-                    &mut size,
-                    0,
-                )
-            },
-            "read ECDH secret",
-        )?;
-        if size != 32 {
-            return Err(backend_error("unexpected P-256 secret length"));
-        }
+        derive_secret(&agreed, Some(&mut secret))?;
         // CNG RAW_SECRET is little-endian. The common PKCS #11/KDF contract is
         // the fixed-width, big-endian x coordinate (including leading zeros).
         secret.reverse();
@@ -308,10 +283,37 @@ impl EcdhCredential for WindowsEcdhCredential {
     }
 }
 
+fn derive_secret(agreed: &Handle, output: Option<&mut [u8]>) -> Result<(), PlatformCryptoError> {
+    let (buffer, capacity, operation) = match output {
+        None => (ptr::null_mut(), 0, "query ECDH secret length"),
+        Some(bytes) => (bytes.as_mut_ptr(), bytes.len() as u32, "read ECDH secret"),
+    };
+    let mut size = 0;
+    // SAFETY: agreed is live. A null buffer requests the size, otherwise
+    // the exclusive output slice covers the advertised capacity.
+    let status = unsafe {
+        NCryptDeriveKey(
+            agreed.0,
+            BCRYPT_KDF_RAW_SECRET,
+            ptr::null(),
+            buffer,
+            capacity,
+            &mut size,
+            0,
+        )
+    };
+    check(status, operation)?;
+    if size != 32 {
+        return Err(backend_error("unexpected P-256 secret length"));
+    }
+    Ok(())
+}
+
 struct Handle(usize);
 impl Drop for Handle {
     fn drop(&mut self) {
         if self.0 != 0 {
+            // SAFETY: This is the last owner of a nonzero CNG object handle.
             unsafe {
                 NCryptFreeObject(self.0);
             }
@@ -322,6 +324,7 @@ struct Buffer(*mut c_void);
 impl Drop for Buffer {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: Enumeration allocated this buffer and transferred ownership to us.
             unsafe {
                 NCryptFreeBuffer(self.0);
             }
@@ -340,16 +343,21 @@ fn rollback_error(
 fn wide(value: &str) -> Vec<u16> {
     value.encode_utf16().chain(Some(0)).collect()
 }
+/// # Safety
+/// Non-null input must point to a live, NUL-terminated UTF-16 string.
 unsafe fn read_wide(value: *const u16) -> Result<String, PlatformCryptoError> {
     if value.is_null() {
         return Err(backend_error("missing key metadata"));
     }
-    let mut length = 0;
-    while unsafe { *value.add(length) } != 0 {
-        length += 1;
-    }
-    String::from_utf16(unsafe { std::slice::from_raw_parts(value, length) })
-        .map_err(|_| backend_error("invalid UTF-16 key metadata"))
+    // SAFETY: the required terminator bounds the scan and the borrowed slice.
+    let units = unsafe {
+        let mut length = 0;
+        while *value.add(length) != 0 {
+            length += 1;
+        }
+        std::slice::from_raw_parts(value, length)
+    };
+    String::from_utf16(units).map_err(|_| backend_error("invalid UTF-16 key metadata"))
 }
 fn check(status: i32, operation: &str) -> Result<(), PlatformCryptoError> {
     match status {
@@ -399,6 +407,7 @@ fn property_u32(
     let mut value = [0u8; 4];
     let mut size = 0;
     check(
+        // SAFETY: The property name is a CNG constant and value has four writable bytes.
         unsafe { NCryptGetProperty(handle.0, name, value.as_mut_ptr(), 4, &mut size, SILENT) },
         &format!("read {description}"),
     )?;
@@ -416,6 +425,7 @@ fn set_u32(
     description: &str,
 ) -> Result<(), PlatformCryptoError> {
     check(
+        // SAFETY: The property name is a CNG constant and the four input bytes live through this call.
         unsafe { NCryptSetProperty(handle.0, name, value.to_le_bytes().as_ptr(), 4, SILENT) },
         &format!("set {description}"),
     )
@@ -424,6 +434,7 @@ fn public_key(key: &Handle) -> Result<SoftwarePublicKey, PlatformCryptoError> {
     let mut blob = [0u8; 72];
     let mut size = 0;
     check(
+        // SAFETY: The live key exports into a 72-byte buffer and a separate size slot.
         unsafe {
             NCryptExportKey(
                 key.0,
@@ -487,6 +498,7 @@ fn peer_blob(peer: &SoftwarePublicKey) -> Result<Vec<u8>, PlatformCryptoError> {
 struct CertificateStore(HCERTSTORE);
 impl Drop for CertificateStore {
     fn drop(&mut self) {
+        // SAFETY: This wrapper owns the store returned by CertOpenStore.
         unsafe {
             CertCloseStore(self.0, 0);
         }
@@ -496,6 +508,7 @@ struct CertificateContext(*const CERT_CONTEXT);
 impl Drop for CertificateContext {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: Only a context not transferred back to enumeration remains here.
             unsafe {
                 CertFreeCertificateContext(self.0);
             }
@@ -506,16 +519,23 @@ struct BCryptKey(BCRYPT_KEY_HANDLE);
 impl Drop for BCryptKey {
     fn drop(&mut self) {
         if !self.0.is_null() {
+            // SAFETY: The imported BCrypt handle is owned and destroyed exactly once.
             unsafe {
                 BCryptDestroyKey(self.0);
             }
         }
     }
 }
+fn last_error() -> u32 {
+    // SAFETY: GetLastError reads the calling thread's error code without arguments.
+    unsafe { GetLastError() }
+}
+
 fn matching_certificates(
     expected: &SoftwarePublicKey,
 ) -> Result<Vec<Vec<u8>>, PlatformCryptoError> {
     let name = wide("MY");
+    // SAFETY: The system store provider takes a terminated UTF-16 name, live here.
     let store = CertificateStore(unsafe {
         CertOpenStore(
             CERT_STORE_PROV_SYSTEM_W,
@@ -530,7 +550,7 @@ fn matching_certificates(
     if store.0.is_null() {
         return Err(backend_error(format!(
             "open certificate store failed: {}",
-            unsafe { GetLastError() }
+            last_error()
         )));
     }
     matching_certificates_in_store(&store, expected)
@@ -545,9 +565,10 @@ fn matching_certificates_in_store(
     loop {
         // Enumeration consumes the previous context, including on failure.
         let previous = std::mem::replace(&mut context.0, ptr::null());
+        // SAFETY: the store is live and previous is null or its last owned result.
         context.0 = unsafe { CertEnumCertificatesInStore(store.0, previous) };
         if context.0.is_null() {
-            let status = unsafe { GetLastError() };
+            let status = last_error();
             if status != CRYPT_E_NOT_FOUND as u32 {
                 return Err(backend_error(format!(
                     "enumerate certificates failed: 0x{status:08x}"
@@ -555,22 +576,26 @@ fn matching_certificates_in_store(
             }
             break;
         }
-        let cert = unsafe { &*context.0 };
         let mut key = BCryptKey(ptr::null_mut());
-        if unsafe {
-            CryptImportPublicKeyInfoEx2(
+        // SAFETY: enumeration returned a live context owning its certificate
+        // info. The import writes only the fresh key handle.
+        let (cert, imported) = unsafe {
+            let cert = &*context.0;
+            let imported = CryptImportPublicKeyInfoEx2(
                 X509_ASN_ENCODING,
                 &(*cert.pCertInfo).SubjectPublicKeyInfo,
                 0,
                 ptr::null(),
                 &mut key.0,
-            )
-        } == 0
-        {
+            );
+            (cert, imported)
+        };
+        if imported == 0 {
             continue;
         }
         let mut blob = [0u8; 72];
         let mut size = 0;
+        // SAFETY: The imported key is live and blob has exactly 72 writable bytes.
         if unsafe {
             BCryptExportKey(
                 key.0,
@@ -587,6 +612,7 @@ fn matching_certificates_in_store(
         }
         if size == 72 && decode_public_blob(&blob).as_ref() == Ok(expected) {
             certificates.push(
+                // SAFETY: The live context owns the DER range until the next enumeration call.
                 unsafe {
                     std::slice::from_raw_parts(cert.pbCertEncoded, cert.cbCertEncoded as usize)
                 }
@@ -651,6 +677,7 @@ mod tests {
         // Verify actual private export denial, beyond the policy property.
         let mut size = 0;
         assert_ne!(
+            // SAFETY: This size query uses a live key, null buffer and writable size slot.
             unsafe {
                 NCryptExportKey(
                     key.0,
@@ -757,6 +784,7 @@ mod tests {
     #[test]
     fn certificate_lookup_matches_public_key_and_deduplicates() {
         // In-memory store: this test does not write the user's certificate store.
+        // SAFETY: The in-memory store provider requires no parameter or backing storage.
         let store = CertificateStore(unsafe {
             CertOpenStore(CERT_STORE_PROV_MEMORY, 0, 0, 0, ptr::null())
         });
@@ -785,6 +813,7 @@ mod tests {
             unrelated.as_slice(),
         ] {
             assert_ne!(
+                // SAFETY: The store is live and the DER slice covers the supplied byte count.
                 unsafe {
                     CertAddEncodedCertificateToStore(
                         store.0,

@@ -4,11 +4,11 @@ use super::nfc::{
     NfcTransport,
 };
 use super::worker::AppleCcidWorker;
-use super::{AppleCcidLifecycle, DEFAULT_TIMEOUT, load_crypto_token_kit};
+use super::{AppleCcidLifecycle, DEFAULT_TIMEOUT, named_slot, slot_manager, slot_state};
 use crate::device::{DeviceContext, DeviceIdentity, DeviceOperationLifecycle};
 use crate::*;
 use objc2::rc::autoreleasepool;
-use objc2_crypto_token_kit::{TKSmartCardSlot, TKSmartCardSlotManager, TKSmartCardSlotState};
+use objc2_crypto_token_kit::{TKSmartCardSlot, TKSmartCardSlotState};
 use objc2_foundation::NSString;
 use std::collections::{HashMap, HashSet};
 use std::sync::{
@@ -104,53 +104,46 @@ impl CcidConnector {
     }
 
     pub(crate) fn enumerate() -> Result<Vec<Self>, Error> {
-        load_crypto_token_kit()?;
         let _operation = crate::logging::Operation::info(tracing::info_span!(
             target: "pkcs11rs::discovery",
             "cryptotokenkit.enumerate"
         ));
-        autoreleasepool(|_| unsafe {
-            let Some(manager) = TKSmartCardSlotManager::defaultManager() else {
+        autoreleasepool(|_| {
+            let Some(manager) = slot_manager()? else {
                 return Ok(Vec::new());
             };
             let mut readers = Vec::new();
-            for name in manager.slotNames().to_vec() {
-                let Some(slot) = manager.slotNamed(&name) else {
+            // SAFETY: the retained manager lives through the slot name snapshot.
+            let names = unsafe { manager.slotNames() }.to_vec();
+            for name in names {
+                let Some(slot) = named_slot(&manager, &name) else {
                     continue;
                 };
-                let max_input_length = usize::try_from(slot.maxInputLength())
-                    .ok()
-                    .filter(|length| *length > 0)
-                    .ok_or(CKR_DEVICE_ERROR)?;
-                let max_output_length = usize::try_from(slot.maxOutputLength())
-                    .ok()
-                    .filter(|length| *length > 0)
-                    .ok_or(CKR_DEVICE_ERROR)?;
-                let atr = slot
-                    .ATR()
-                    .map(|atr| atr.bytes().to_vec())
-                    .unwrap_or_default();
-                readers.push(Self::new(
-                    name.to_string(),
-                    atr,
-                    max_input_length,
-                    max_output_length,
-                ));
+                readers.push(Self::from_slot(&name.to_string(), &slot)?);
             }
             Ok(readers)
         })
     }
 
     fn from_slot(reader_name: &str, slot: &TKSmartCardSlot) -> Result<Self, Error> {
-        let max_input_length = usize::try_from(unsafe { slot.maxInputLength() })
-            .ok()
-            .filter(|length| *length > 0)
-            .ok_or(CKR_DEVICE_ERROR)?;
-        let max_output_length = usize::try_from(unsafe { slot.maxOutputLength() })
-            .ok()
-            .filter(|length| *length > 0)
-            .ok_or(CKR_DEVICE_ERROR)?;
-        let atr = unsafe { slot.ATR().map(|atr| atr.bytes().to_vec()) }.unwrap_or_default();
+        // SAFETY: the slot stays borrowed for these read-only properties.
+        // Copy the ATR bytes while the returned object is still retained.
+        let (input, output, atr) = unsafe {
+            (
+                slot.maxInputLength(),
+                slot.maxOutputLength(),
+                slot.ATR().map(|atr| atr.bytes().to_vec()),
+            )
+        };
+        let positive_length = |length| {
+            usize::try_from(length)
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or(CKR_DEVICE_ERROR)
+        };
+        let max_input_length = positive_length(input)?;
+        let max_output_length = positive_length(output)?;
+        let atr = atr.unwrap_or_default();
         Ok(Self::new(
             reader_name.to_owned(),
             atr,
@@ -164,16 +157,14 @@ impl CcidConnector {
         session: &NfcSessionGuard,
         message: &str,
     ) -> Result<Self, Error> {
-        load_crypto_token_kit()?;
-        let manager =
-            unsafe { TKSmartCardSlotManager::defaultManager() }.ok_or(CKR_DEVICE_ERROR)?;
+        let manager = slot_manager()?.ok_or(CKR_DEVICE_ERROR)?;
         let name = NSString::from_str(reader_name);
         let deadline = Instant::now() + NFC_CARD_WAIT_TIMEOUT;
         let mut next_session_check = Instant::now();
         let mut last_state = None;
 
         loop {
-            let Some(slot) = (unsafe { manager.slotNamed(&name) }) else {
+            let Some(slot) = named_slot(&manager, &name) else {
                 let now = Instant::now();
                 if now >= next_session_check {
                     session.check_active(message)?;
@@ -194,7 +185,7 @@ impl CcidConnector {
                 continue;
             };
 
-            let state = unsafe { slot.state() };
+            let state = slot_state(&slot);
             if last_state != Some(state) {
                 tracing::debug!(
                     target: "pkcs11rs::transport",
@@ -355,15 +346,15 @@ impl Connector for CcidConnector {
     }
 
     fn end_transport_operation(&self) {
-        if let Ok(worker) = self.worker() {
-            if let Err(error) = worker.end_operation() {
-                tracing::debug!(
-                    target: "pkcs11rs::transport",
-                    reader = %self.reader_name,
-                    ?error,
-                    "failed to end CryptoTokenKit transport operation"
-                );
-            }
+        if let Ok(worker) = self.worker()
+            && let Err(error) = worker.end_operation()
+        {
+            tracing::debug!(
+                target: "pkcs11rs::transport",
+                reader = %self.reader_name,
+                ?error,
+                "failed to end CryptoTokenKit transport operation"
+            );
         }
         if let Some(nfc) = &self.nfc {
             nfc.exit(crate::device::DeviceOperationKind::Ccid);

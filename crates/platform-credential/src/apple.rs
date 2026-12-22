@@ -29,11 +29,11 @@ use security_framework_sys::{
         kSecAttrTokenIDSecureEnclave, kSecClass, kSecClassKey, kSecMatchLimit, kSecMatchLimitAll,
         kSecPrivateKeyAttrs, kSecReturnAttributes, kSecReturnRef,
     },
-    key::{SecKeyCreateRandomKey, SecKeyCreateWithData, SecKeyGetTypeID},
+    key::{SecKeyCreateRandomKey, SecKeyCreateWithData},
     keychain_item::SecItemCopyMatching,
 };
 use software_key_core::software_signing::{EcCurve, SoftwarePublicKey};
-use std::{ffi::c_void, ptr, sync::Arc};
+use std::{ptr, sync::Arc};
 use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
@@ -165,17 +165,17 @@ fn generate_secure_enclave_key(name: &str) -> Result<SecKey, PlatformCryptoError
         kSecAccessControlPrivateKeyUsage,
     )
     .map_err(|error| backend_error(format!("create key access control: {error}")))?;
-    let private_attributes = unsafe {
-        CFMutableDictionary::from_CFType_pairs(&[
+    // SAFETY: Security's immutable attribute constants are process-lived CF objects.
+    // Both dictionaries retain their keys and the live values supplied here.
+    let mut attributes = unsafe {
+        let private_attributes = CFMutableDictionary::from_CFType_pairs(&[
             (
                 kSecAttrIsPermanent.to_void(),
                 CFBoolean::true_value().to_void(),
             ),
             (kSecAttrApplicationTag.to_void(), tag.to_void()),
             (kSecAttrAccessControl.to_void(), access.to_void()),
-        ])
-    };
-    let mut attributes = unsafe {
+        ]);
         CFMutableDictionary::from_CFType_pairs(&[
             (
                 kSecAttrKeyType.to_void(),
@@ -191,17 +191,34 @@ fn generate_secure_enclave_key(name: &str) -> Result<SecKey, PlatformCryptoError
     };
     use_data_protection_keychain(&mut attributes);
     let mut error = ptr::null_mut();
-    let key = unsafe { SecKeyCreateRandomKey(attributes.as_concrete_TypeRef(), &mut error) };
-    if key.is_null() {
-        if error.is_null() {
-            return Err(backend_error("Secure Enclave key generation failed"));
-        }
-        let error = unsafe { core_foundation::error::CFError::wrap_under_create_rule(error) };
-        return Err(backend_error(format!(
-            "Secure Enclave key generation failed: {error}"
-        )));
+    // SAFETY: attributes stays live and Security returns owned key/error references.
+    unsafe {
+        let key = SecKeyCreateRandomKey(attributes.as_concrete_TypeRef(), &mut error);
+        created_key(key, error, "Secure Enclave key generation failed", || {
+            backend_error("Secure Enclave key generation failed")
+        })
     }
-    Ok(unsafe { SecKey::wrap_under_create_rule(key) })
+}
+
+/// # Safety
+/// Pass the unconsumed Create-rule output pair of a Security key constructor.
+unsafe fn created_key(
+    key: security_framework_sys::base::SecKeyRef,
+    error: core_foundation::error::CFErrorRef,
+    operation: &str,
+    missing_error: impl FnOnce() -> PlatformCryptoError,
+) -> Result<SecKey, PlatformCryptoError> {
+    // SAFETY: each non-null output is owned by the caller and adopted once.
+    unsafe {
+        if !key.is_null() {
+            return Ok(SecKey::wrap_under_create_rule(key));
+        }
+        if error.is_null() {
+            return Err(missing_error());
+        }
+        let error = core_foundation::error::CFError::wrap_under_create_rule(error);
+        Err(backend_error(format!("{operation}: {error}")))
+    }
 }
 
 fn application_tag(name: &str) -> CFData {
@@ -212,11 +229,15 @@ fn application_tag(name: &str) -> CFData {
 }
 
 fn application_name(attributes: &CFDictionary) -> Option<String> {
-    let value = attributes.find(unsafe { kSecAttrApplicationTag.to_void() })?;
-    if unsafe { CFGetTypeID((*value).cast()) } != CFData::type_id() {
-        return None;
-    }
-    let tag = unsafe { CFData::wrap_under_get_rule((*value).cast_mut().cast()) };
+    // SAFETY: the Keychain dictionary holds CF objects. Check the borrowed
+    // tag's type before retaining it while its dictionary is still alive.
+    let tag = unsafe {
+        let value = attributes.find(kSecAttrApplicationTag.to_void())?;
+        if CFGetTypeID((*value).cast()) != CFData::type_id() {
+            return None;
+        }
+        CFData::wrap_under_get_rule((*value).cast_mut().cast())
+    };
     let name = tag.bytes().strip_prefix(APPLICATION_TAG_PREFIX)?;
     let name = std::str::from_utf8(name).ok()?;
     validate_platform_credential_name(name).ok()?;
@@ -240,7 +261,8 @@ fn matching_secure_enclave_keys(name: &str) -> Result<Vec<SecKey>, PlatformCrypt
 fn matching_certificates(
     expected: &SoftwarePublicKey,
 ) -> Result<Vec<Vec<u8>>, PlatformCryptoError> {
-    let mut query = unsafe {
+    // SAFETY: the query retains Security's immutable class and match constants.
+    let query = unsafe {
         CFMutableDictionary::from_CFType_pairs(&[
             (
                 kSecClass.to_void(),
@@ -250,37 +272,11 @@ fn matching_certificates(
             (kSecMatchLimit.to_void(), kSecMatchLimitAll.to_void()),
         ])
     };
-    use_data_protection_keychain(&mut query);
-    let mut result: CFTypeRef = ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
-        return Ok(Vec::new());
-    }
-    if status != 0 {
-        return Err(backend_error(format!(
-            "Certificate lookup failed with OSStatus {status}"
-        )));
-    }
-    if result.is_null() {
-        return Ok(Vec::new());
-    }
-    let result = unsafe { CFType::wrap_under_create_rule(result) };
-    let values = if result.type_of() == CFArray::<CFType>::type_id() {
-        let array = unsafe { CFArray::<CFType>::wrap_under_get_rule(result.as_CFTypeRef().cast()) };
-        array
-            .iter()
-            .map(|value| (*value).clone())
-            .collect::<Vec<_>>()
-    } else {
-        vec![result]
-    };
     let mut certificates = Vec::new();
-    for value in values {
-        if value.type_of() != SecCertificate::type_id() {
-            return Err(backend_error("Keychain returned a non-certificate"));
-        }
-        let certificate =
-            unsafe { SecCertificate::wrap_under_get_rule(value.as_CFTypeRef().cast_mut().cast()) };
+    for value in keychain_matches(query, "Certificate")? {
+        let certificate = value
+            .downcast_into::<SecCertificate>()
+            .ok_or_else(|| backend_error("Keychain returned a non-certificate"))?;
         let Some(key) = certificate_public_key(&certificate) else {
             continue;
         };
@@ -303,13 +299,60 @@ fn matching_certificates(
 fn certificate_public_key(certificate: &SecCertificate) -> Option<SecKey> {
     // SecCertificate::public_key() evaluates OS trust. Discovery only associates
     // the public certificate with its key; the consuming protocol validates trust.
-    let key = unsafe { SecCertificateCopyKey(certificate.as_concrete_TypeRef()) };
-    (!key.is_null()).then(|| unsafe { SecKey::wrap_under_create_rule(key) })
+    // SAFETY: the borrowed certificate is live. Adopt the Copy result once if present.
+    unsafe {
+        let key = SecCertificateCopyKey(certificate.as_concrete_TypeRef());
+        (!key.is_null()).then(|| SecKey::wrap_under_create_rule(key))
+    }
 }
 
-fn secure_enclave_key_names() -> Result<Vec<String>, PlatformCryptoError> {
-    let mut query = unsafe {
-        CFMutableDictionary::from_CFType_pairs(&[
+fn keychain_matches(
+    mut query: CFMutableDictionary,
+    description: &str,
+) -> Result<Vec<CFType>, PlatformCryptoError> {
+    use_data_protection_keychain(&mut query);
+    let mut result: CFTypeRef = ptr::null();
+    // SAFETY: the query lives through the call and result is a writable out pointer.
+    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
+    if status == errSecItemNotFound {
+        return Ok(Vec::new());
+    }
+    if status != 0 {
+        return Err(backend_error(format!(
+            "{description} lookup failed with OSStatus {status}"
+        )));
+    }
+    if result.is_null() {
+        return Ok(Vec::new());
+    }
+    // SAFETY: a successful Copy returns one owned, non-null CF object.
+    let result = unsafe { CFType::wrap_under_create_rule(result) };
+    Ok(if result.type_of() == CFArray::<CFType>::type_id() {
+        // SAFETY: the type check identifies an array, and SecItemCopyMatching
+        // returns CF objects as elements. Retain each before dropping the result.
+        let array = unsafe { CFArray::<CFType>::wrap_under_get_rule(result.as_CFTypeRef().cast()) };
+        array
+            .iter()
+            .map(|value| (*value).clone())
+            .collect::<Vec<_>>()
+    } else {
+        vec![result]
+    })
+}
+
+fn enclave_matches(
+    tag: Option<&CFData>,
+    attributes: bool,
+) -> Result<Vec<CFType>, PlatformCryptoError> {
+    // SAFETY: Security exports immutable CFString constants. The dictionary
+    // retains them and the optional live tag for the duration of the query.
+    let query = unsafe {
+        let return_type = if attributes {
+            kSecReturnAttributes
+        } else {
+            kSecReturnRef
+        };
+        let mut query = CFMutableDictionary::from_CFType_pairs(&[
             (kSecClass.to_void(), kSecClassKey.to_void()),
             (
                 kSecAttrKeyClass.to_void(),
@@ -323,51 +366,28 @@ fn secure_enclave_key_names() -> Result<Vec<String>, PlatformCryptoError> {
                 kSecAttrTokenID.to_void(),
                 kSecAttrTokenIDSecureEnclave.to_void(),
             ),
-            (
-                kSecReturnAttributes.to_void(),
-                CFBoolean::true_value().to_void(),
-            ),
+            (return_type.to_void(), CFBoolean::true_value().to_void()),
             (kSecMatchLimit.to_void(), kSecMatchLimitAll.to_void()),
-        ])
-    };
-    use_data_protection_keychain(&mut query);
-
-    let mut result: CFTypeRef = ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
-        return Ok(Vec::new());
-    }
-    if status != 0 {
-        return Err(backend_error(format!(
-            "Keychain lookup failed with OSStatus {status}"
-        )));
-    }
-    if result.is_null() {
-        return Ok(Vec::new());
-    }
-
-    unsafe {
-        if CFGetTypeID(result) == CFArray::<CFType>::type_id() {
-            let attributes = CFArray::<CFType>::wrap_under_create_rule(result.cast_mut().cast());
-            attributes
-                .iter()
-                .map(|attributes| application_name_from_cf_type(&attributes))
-                .collect()
-        } else {
-            let attributes = CFType::wrap_under_create_rule(result.cast_mut());
-            Ok(vec![application_name_from_cf_type(&attributes)?])
+        ]);
+        if let Some(tag) = tag {
+            query.set(kSecAttrApplicationTag.to_void(), tag.to_void());
         }
-    }
+        query
+    };
+    keychain_matches(query, "Keychain")
+}
+
+fn secure_enclave_key_names() -> Result<Vec<String>, PlatformCryptoError> {
+    enclave_matches(None, true)?
+        .iter()
+        .map(application_name_from_cf_type)
+        .collect()
 }
 
 fn application_name_from_cf_type(attributes: &CFType) -> Result<String, PlatformCryptoError> {
-    if unsafe { CFGetTypeID(attributes.as_CFTypeRef()) }
-        != CFDictionary::<*const c_void, *const c_void>::type_id()
-    {
-        return Err(backend_error("Keychain returned non-dictionary attributes"));
-    }
-    let attributes: CFDictionary =
-        unsafe { CFDictionary::wrap_under_get_rule(attributes.as_CFTypeRef().cast_mut().cast()) };
+    let attributes = attributes
+        .downcast::<CFDictionary>()
+        .ok_or_else(|| backend_error("Keychain returned non-dictionary attributes"))?;
     application_name(&attributes)
         .ok_or_else(|| backend_error("Keychain key has an invalid application tag"))
 }
@@ -375,70 +395,19 @@ fn application_name_from_cf_type(attributes: &CFType) -> Result<String, Platform
 fn secure_enclave_keys(
     application_tag: Option<&CFData>,
 ) -> Result<Vec<SecKey>, PlatformCryptoError> {
-    let mut query = unsafe {
-        CFMutableDictionary::from_CFType_pairs(&[
-            (kSecClass.to_void(), kSecClassKey.to_void()),
-            (
-                kSecAttrKeyClass.to_void(),
-                kSecAttrKeyClassPrivate.to_void(),
-            ),
-            (
-                kSecAttrKeyType.to_void(),
-                kSecAttrKeyTypeECSECPrimeRandom.to_void(),
-            ),
-            (
-                kSecAttrTokenID.to_void(),
-                kSecAttrTokenIDSecureEnclave.to_void(),
-            ),
-            (kSecReturnRef.to_void(), CFBoolean::true_value().to_void()),
-            (kSecMatchLimit.to_void(), kSecMatchLimitAll.to_void()),
-        ])
-    };
-    if let Some(application_tag) = application_tag {
-        unsafe {
-            query.set(kSecAttrApplicationTag.to_void(), application_tag.to_void());
-        }
-    }
-    use_data_protection_keychain(&mut query);
-
-    let mut result: CFTypeRef = ptr::null();
-    let status = unsafe { SecItemCopyMatching(query.as_concrete_TypeRef(), &mut result) };
-    if status == errSecItemNotFound {
-        return Ok(Vec::new());
-    }
-    if status != 0 {
-        return Err(backend_error(format!(
-            "Keychain lookup failed with OSStatus {status}"
-        )));
-    }
-    if result.is_null() {
-        return Ok(Vec::new());
-    }
-
-    unsafe {
-        if CFGetTypeID(result) == CFArray::<CFType>::type_id() {
-            let keys = CFArray::<CFType>::wrap_under_create_rule(result.cast_mut().cast());
-            keys.iter().map(|key| sec_key_from_cf_type(&key)).collect()
-        } else if CFGetTypeID(result) == SecKeyGetTypeID() {
-            Ok(vec![SecKey::wrap_under_create_rule(
-                result.cast_mut().cast(),
-            )])
-        } else {
-            let _owned = CFType::wrap_under_create_rule(result.cast_mut());
-            Err(backend_error("Keychain returned an unexpected reference"))
-        }
-    }
-}
-
-fn sec_key_from_cf_type(value: &CFType) -> Result<SecKey, PlatformCryptoError> {
-    if unsafe { CFGetTypeID(value.as_CFTypeRef()) } != unsafe { SecKeyGetTypeID() } {
-        return Err(backend_error("Keychain returned a non-key reference"));
-    }
-    Ok(unsafe { SecKey::wrap_under_get_rule(value.as_CFTypeRef().cast_mut().cast()) })
+    enclave_matches(application_tag, false)?
+        .into_iter()
+        .map(|value| {
+            value
+                .downcast_into::<SecKey>()
+                .ok_or_else(|| backend_error("Keychain returned a non-key reference"))
+        })
+        .collect()
 }
 
 fn use_data_protection_keychain(_dictionary: &mut CFMutableDictionary) {
     #[cfg(target_os = "macos")]
+    // SAFETY: kSecUseDataProtectionKeychain is a process-lived CFString.
     unsafe {
         _dictionary.set(
             kSecUseDataProtectionKeychain.to_void(),
@@ -468,6 +437,7 @@ fn public_key(key: &SecKey) -> Result<SoftwarePublicKey, PlatformCryptoError> {
 fn sec_key_from_p256_public(encoded: &[u8]) -> Result<SecKey, PlatformCryptoError> {
     let encoded = CFData::from_buffer(encoded);
     let key_size = CFNumber::from(256_i32);
+    // SAFETY: Security exports these borrowed CFString constants for the process lifetime.
     let attributes = unsafe {
         CFDictionary::from_CFType_pairs(&[
             (
@@ -486,23 +456,18 @@ fn sec_key_from_p256_public(encoded: &[u8]) -> Result<SecKey, PlatformCryptoErro
         ])
     };
     let mut error = ptr::null_mut();
-    let key = unsafe {
-        SecKeyCreateWithData(
+    // SAFETY: both CF inputs live through the call and Security supplies
+    // the owned output pair required by created_key.
+    unsafe {
+        let key = SecKeyCreateWithData(
             encoded.as_concrete_TypeRef(),
             attributes.as_concrete_TypeRef(),
             &mut error,
-        )
-    };
-    if key.is_null() {
-        if error.is_null() {
-            return Err(PlatformCryptoError::InvalidPublicKey);
-        }
-        let error = unsafe { core_foundation::error::CFError::wrap_under_create_rule(error) };
-        return Err(backend_error(format!(
-            "failed to import peer P-256 public key: {error}"
-        )));
+        );
+        created_key(key, error, "failed to import peer P-256 public key", || {
+            PlatformCryptoError::InvalidPublicKey
+        })
     }
-    Ok(unsafe { SecKey::wrap_under_create_rule(key) })
 }
 
 fn backend_error(message: impl Into<String>) -> PlatformCryptoError {
