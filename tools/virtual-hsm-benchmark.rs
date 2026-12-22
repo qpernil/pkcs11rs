@@ -1,5 +1,7 @@
 //! Run only through virtual-hsm-benchmark.py. Disposable in-memory devices;
 //! no transport, persistent state, hardware discovery, or authentication secrets.
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use software_key_core::software_signing::{SignatureScheme as S, ecdsa_signature_from_der};
 #[cfg(track_heap)]
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -20,8 +22,10 @@ mod heap {
         PEAK.fetch_max(live, Relaxed);
     }
     pub struct Tracked;
+    // SAFETY: All allocations use System unchanged. Tracking uses non-allocating atomics.
     unsafe impl GlobalAlloc for Tracked {
         unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+            // SAFETY: Forward the caller’s valid nonzero layout to System.
             let p = unsafe { System.alloc(l) };
             if !p.is_null() {
                 add(l.size());
@@ -29,6 +33,7 @@ mod heap {
             p
         }
         unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
+            // SAFETY: System receives the original layout and provides the requested zeroing.
             let p = unsafe { System.alloc_zeroed(l) };
             if !p.is_null() {
                 add(l.size());
@@ -36,10 +41,12 @@ mod heap {
             p
         }
         unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+            // SAFETY: The pointer and original layout come from this same System allocator.
             unsafe { System.dealloc(p, l) };
             LIVE.fetch_sub(l.size(), Relaxed);
         }
         unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
+            // SAFETY: The caller supplies a live System block, its layout and a valid new size.
             let next = unsafe { System.realloc(p, l, n) };
             if !next.is_null() {
                 LIVE.fetch_sub(l.size(), Relaxed);

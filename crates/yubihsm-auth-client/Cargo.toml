@@ -10,3 +10,6 @@ publish = false
 [dependencies]
 yubikey-apdu = { path = "../../../virtual-yubikey/crates/yubikey-apdu" }
 zeroize = "1.9.2"
+
+[lints]
+workspace = true

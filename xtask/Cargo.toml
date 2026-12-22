@@ -12,3 +12,6 @@ resolver = "3"
 [dependencies]
 bindgen = "0.72.1"
 libloading = "0.8.9"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"

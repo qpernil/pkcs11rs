@@ -1,4 +1,4 @@
-use libloading::{Library, Symbol};
+use libloading::Library;
 mod dependencies;
 use std::{
     env,
@@ -131,14 +131,13 @@ impl EnvironmentGuard {
                     .starts_with("PKCS11RS_")
             })
             .collect::<Vec<_>>();
-        for (name, _) in &configured {
-            // SAFETY: The xtask is single-threaded, and this guard is created before
-            // loading the tested library, so no other thread can access the process
-            // environment while it is changed here.
-            unsafe { env::remove_var(name) };
+        // SAFETY: xtask is single-threaded and the library has not been loaded.
+        unsafe {
+            for (name, _) in &configured {
+                env::remove_var(name);
+            }
+            env::set_var("PKCS11RS_HARDWARE_DISCOVERY", "0");
         }
-        // SAFETY: See the loop above.
-        unsafe { env::set_var("PKCS11RS_HARDWARE_DISCOVERY", "0") };
         Self(configured)
     }
 }
@@ -148,10 +147,11 @@ impl Drop for EnvironmentGuard {
         // SAFETY: The guard is declared before the loaded library, so it is dropped
         // after that library and its finalized worker threads. The xtask itself
         // remains single-threaded while restoring the environment.
-        unsafe { env::remove_var("PKCS11RS_HARDWARE_DISCOVERY") };
-        for (name, value) in self.0.drain(..) {
-            // SAFETY: See the comment above.
-            unsafe { env::set_var(name, value) };
+        unsafe {
+            env::remove_var("PKCS11RS_HARDWARE_DISCOVERY");
+            for (name, value) in self.0.drain(..) {
+                env::set_var(name, value);
+            }
         }
     }
 }
@@ -425,27 +425,41 @@ fn load_shared_library(args: &[String]) {
     );
 
     let _environment = EnvironmentGuard::isolated_pkcs11rs_configuration();
+    // SAFETY: this smoke test loads the trusted local build in an isolated
+    // environment and keeps it live through finalization and symbol use.
     let library = unsafe { Library::new(&path) }
         .unwrap_or_else(|error| panic!("load {}: {error}", path.display()));
-    let initialize: Symbol<CInitialize> =
-        unsafe { library.get(b"C_Initialize\0") }.expect("resolve C_Initialize");
-    let get_function_list: Symbol<CGetFunctionList> =
-        unsafe { library.get(b"C_GetFunctionList\0") }.expect("resolve C_GetFunctionList");
-    let get_slot_list: Symbol<CGetSlotList> =
-        unsafe { library.get(b"C_GetSlotList\0") }.expect("resolve C_GetSlotList");
-    let finalize: Symbol<CFinalize> =
-        unsafe { library.get(b"C_Finalize\0") }.expect("resolve C_Finalize");
-
-    let mut function_list = std::ptr::null_mut();
-    let function_list_result = unsafe { get_function_list(&mut function_list) };
-    let initialize_result = unsafe { initialize(std::ptr::null_mut()) };
-    let mut slot_count = 0;
-    let slot_list_result = if initialize_result == CKR_OK {
-        unsafe { get_slot_list(0, std::ptr::null_mut(), &mut slot_count) }
-    } else {
-        initialize_result
+    // SAFETY: these signatures match the four exported PKCS #11 ABI declarations.
+    let (initialize, get_function_list, get_slot_list, finalize) = unsafe {
+        (
+            library
+                .get::<CInitialize>(b"C_Initialize\0")
+                .expect("resolve C_Initialize"),
+            library
+                .get::<CGetFunctionList>(b"C_GetFunctionList\0")
+                .expect("resolve C_GetFunctionList"),
+            library
+                .get::<CGetSlotList>(b"C_GetSlotList\0")
+                .expect("resolve C_GetSlotList"),
+            library
+                .get::<CFinalize>(b"C_Finalize\0")
+                .expect("resolve C_Finalize"),
+        )
     };
-    let finalize_result = unsafe { finalize(std::ptr::null_mut()) };
+    let mut function_list = std::ptr::null_mut();
+    let mut slot_count = 0;
+    // SAFETY: both outputs are live locals. Null selects default initialization,
+    // a count-only query and the required reserved argument to finalization.
+    let (function_list_result, initialize_result, slot_list_result, finalize_result) = unsafe {
+        let list = get_function_list(&mut function_list);
+        let init = initialize(std::ptr::null_mut());
+        let slots = if init == CKR_OK {
+            get_slot_list(0, std::ptr::null_mut(), &mut slot_count)
+        } else {
+            init
+        };
+        (list, init, slots, finalize(std::ptr::null_mut()))
+    };
 
     assert_eq!(function_list_result, CKR_OK, "C_GetFunctionList");
     assert!(!function_list.is_null(), "C_GetFunctionList returned null");

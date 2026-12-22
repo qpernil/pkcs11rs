@@ -61,6 +61,7 @@ impl YubiHsmI2cDevice {
             .write(true)
             .open(&endpoint.bus)
             .map_err(|error| device_error("open I2C bus", error))?;
+        // SAFETY: I2C_SLAVE takes a scalar address on the open bus descriptor.
         if unsafe {
             libc::ioctl(
                 bus.as_raw_fd(),
@@ -201,6 +202,7 @@ fn disable_adapter_retries(bus: &File) -> Result<(), TransportError> {
     // Linux can replay an entire transfer after arbitration loss, including a
     // partially consumed reply or a command with uncertain side effects. This
     // adapter-wide setting must be applied while holding the shared bus lock.
+    // SAFETY: I2C_RETRIES takes a scalar retry count on the locked bus.
     if unsafe { libc::ioctl(bus.as_raw_fd(), I2C_RETRIES, 0 as libc::c_ulong) } != 0 {
         return Err(device_error(
             "disable I2C adapter retries",
@@ -258,10 +260,10 @@ impl BusLock {
                     "timed out waiting for exclusive I2C bus access",
                 )));
             }
-            if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
-                return Ok(Self { lock, _turn: turn });
-            }
-            let error = io::Error::last_os_error();
+            let error = match lock.try_lock() {
+                Ok(()) => return Ok(Self { lock, _turn: turn }),
+                Err(error) => io::Error::from(error),
+            };
             match error.kind() {
                 io::ErrorKind::Interrupted => continue,
                 io::ErrorKind::WouldBlock => thread::sleep(BUS_LOCK_RETRY_DELAY),
@@ -274,7 +276,7 @@ impl BusLock {
 impl Drop for BusLock {
     fn drop(&mut self) {
         // The owned duplicate keeps the open file description alive until unlock.
-        unsafe { libc::flock(self.lock.as_raw_fd(), libc::LOCK_UN) };
+        let _ = self.lock.unlock();
     }
 }
 
@@ -452,15 +454,9 @@ mod tests {
             &bus_queue(&first).unwrap(),
             &bus_queue(&second).unwrap()
         ));
-        assert_eq!(
-            unsafe { libc::flock(external.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
+        external.try_lock().unwrap();
         assert!(BusLock::acquire(&first, Instant::now() + Duration::from_millis(5)).is_err());
-        assert_eq!(
-            unsafe { libc::flock(external.as_raw_fd(), libc::LOCK_UN) },
-            0
-        );
+        external.unlock().unwrap();
         let held = BusLock::acquire(&first, Instant::now() + Duration::from_secs(1)).unwrap();
         assert!(BusLock::acquire(&second, Instant::now() + Duration::from_millis(5)).is_err());
         drop(held);

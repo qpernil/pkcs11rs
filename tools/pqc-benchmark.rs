@@ -1,6 +1,8 @@
 //! Software-only timings for the shared PQC core and the public PKCS #11 ABI.
 //! Build and run with tools/pqc-benchmark.py; never run with inherited provider configuration.
 
+#![warn(clippy::undocumented_unsafe_blocks)]
+
 use software_key_core::post_quantum::*;
 use std::{hint::black_box, ptr::null_mut, time::Instant};
 #[allow(
@@ -61,6 +63,7 @@ fn attr<T>(kind: u32, value: &mut T) -> CK_ATTRIBUTE {
     }
 }
 unsafe fn destroy(session: CK_SESSION_HANDLE, object: CK_OBJECT_HANDLE) {
+    // SAFETY: The benchmark owns this handle in the active session.
     ok(unsafe { C_DestroyObject(session, object) });
 }
 unsafe fn pair(
@@ -81,6 +84,7 @@ unsafe fn pair(
     ];
     let mut priv_attrs = [attr(if kem { CKA_DECAPSULATE } else { CKA_SIGN }, &mut yes)];
     let (mut public, mut private) = (0, 0);
+    // SAFETY: The mechanism, templates, values and separate handle slots live through the call.
     ok(unsafe {
         C_GenerateKeyPair(
             session,
@@ -97,33 +101,28 @@ unsafe fn pair(
 }
 unsafe fn sign(session: CK_SESSION_HANDLE, private: CK_OBJECT_HANDLE, msg: &[u8]) -> Vec<u8> {
     let mut m = mech(CKM_ML_DSA);
-    ok(unsafe { C_SignInit(session, &mut m, private) });
-    let mut len = 0;
-    ok(unsafe {
-        C_Sign(
-            session,
-            msg.as_ptr().cast_mut(),
-            msg.len() as _,
-            null_mut(),
-            &mut len,
-        )
-    });
-    let mut sig = vec![0; len as usize];
-    ok(unsafe {
-        C_Sign(
-            session,
-            msg.as_ptr().cast_mut(),
-            msg.len() as _,
-            sig.as_mut_ptr(),
-            &mut len,
-        )
-    });
-    sig.truncate(len as usize);
-    sig
+    // SAFETY: the mechanism and read-only message remain live. sized_output
+    // supplies either a null query or a buffer of the advertised length.
+    unsafe {
+        ok(C_SignInit(session, &mut m, private));
+        sized_output(|out, len| C_Sign(session, msg.as_ptr().cast_mut(), msg.len() as _, out, len))
+    }
 }
+
+fn sized_output(mut call: impl FnMut(CK_BYTE_PTR, &mut CK_ULONG) -> CK_RV) -> Vec<u8> {
+    let mut len = 0;
+    ok(call(null_mut(), &mut len));
+    let mut bytes = vec![0; len as usize];
+    ok(call(bytes.as_mut_ptr(), &mut len));
+    bytes.truncate(len as usize);
+    bytes
+}
+
 unsafe fn verify(session: CK_SESSION_HANDLE, public: CK_OBJECT_HANDLE, msg: &[u8], sig: &[u8]) {
     let mut m = mech(CKM_ML_DSA);
+    // SAFETY: the session is active and the mechanism lives through initialization.
     ok(unsafe { C_VerifyInit(session, &mut m, public) });
+    // SAFETY: Both slices are read-only inputs and their exact lengths are passed.
     ok(unsafe {
         C_Verify(
             session,
@@ -139,34 +138,21 @@ unsafe fn encapsulate(
     public: CK_OBJECT_HANDLE,
 ) -> (Vec<u8>, CK_OBJECT_HANDLE) {
     let mut m = mech(CKM_ML_KEM);
-    let mut len = 0;
     let mut handle = 0;
-    ok(unsafe {
+    // SAFETY: the mechanism and handle slot stay live through both calls.
+    // sized_output pairs the query and actual output with the matching capacity.
+    let ct = sized_output(|out, len| unsafe {
         C_EncapsulateKey(
             session,
             &mut m,
             public,
             null_mut(),
             0,
-            null_mut(),
-            &mut len,
+            out,
+            len,
             &mut handle,
         )
     });
-    let mut ct = vec![0; len as usize];
-    ok(unsafe {
-        C_EncapsulateKey(
-            session,
-            &mut m,
-            public,
-            null_mut(),
-            0,
-            ct.as_mut_ptr(),
-            &mut len,
-            &mut handle,
-        )
-    });
-    ct.truncate(len as usize);
     (ct, handle)
 }
 unsafe fn decapsulate(
@@ -176,6 +162,7 @@ unsafe fn decapsulate(
 ) -> CK_OBJECT_HANDLE {
     let mut m = mech(CKM_ML_KEM);
     let mut handle = 0;
+    // SAFETY: The mechanism and ciphertext are live, with no template and a fresh handle slot.
     ok(unsafe {
         C_DecapsulateKey(
             session,
@@ -197,6 +184,7 @@ unsafe fn value(session: CK_SESSION_HANDLE, object: CK_OBJECT_HANDLE) -> Vec<u8>
         pValue: bytes.as_mut_ptr().cast(),
         ulValueLen: bytes.len() as _,
     };
+    // SAFETY: The attribute describes exactly the writable local byte buffer.
     ok(unsafe { C_GetAttributeValue(session, object, &mut a, 1) });
     bytes.truncate(a.ulValueLen as usize);
     bytes
@@ -274,6 +262,7 @@ fn main() {
     assert_eq!(std::env::var("PKCS11RS_HARDWARE_DISCOVERY").unwrap(), "0");
     assert!(std::env::var("PKCS11RS_TOKEN_STORAGE").is_err());
     assert!(std::env::var("PKCS11RS_YUBIHSM_URLS").is_err());
+    // SAFETY: The single-threaded harness owns the session, passes live output slots and uses the checked slot count.
     unsafe {
         ok(C_Initialize(null_mut()));
         let mut count = 0;
