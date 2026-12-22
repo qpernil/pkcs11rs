@@ -862,6 +862,21 @@ mod tests {
     }
 
     #[test]
+    fn mutated_metadata_is_rejected_or_round_trips_canonically() {
+        let mut bytes = record().to_cbor().unwrap();
+        for index in 0..bytes.len() {
+            assert!(BackedKeyMetadata::from_cbor(&bytes[..index]).is_err());
+            for bit in 0..8 {
+                bytes[index] ^= 1 << bit;
+                if let Ok(decoded) = BackedKeyMetadata::from_cbor(&bytes) {
+                    assert_eq!(decoded.to_cbor().unwrap(), bytes);
+                }
+                bytes[index] ^= 1 << bit;
+            }
+        }
+    }
+
+    #[test]
     fn malformed_and_noncanonical_records_are_rejected() {
         let encoded = record().to_cbor().unwrap();
 

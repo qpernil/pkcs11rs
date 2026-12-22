@@ -674,6 +674,16 @@ mod tests {
         assert_eq!(&encoded[0..10], b"\x82\x68sha3-256");
         assert_eq!(ContentReference::from_cbor(&encoded).unwrap(), reference);
 
+        for end in 0..encoded.len() {
+            assert!(ContentReference::from_cbor(&encoded[..end]).is_err());
+        }
+        for index in 0..encoded.len() {
+            let mut candidate = encoded.clone();
+            candidate[index] ^= 0x80;
+            if let Ok(decoded) = ContentReference::from_cbor(&candidate) {
+                assert_eq!(decoded.to_cbor().unwrap(), candidate);
+            }
+        }
         let mut trailing = encoded.clone();
         trailing.push(0);
         assert!(matches!(

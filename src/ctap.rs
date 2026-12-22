@@ -2108,6 +2108,19 @@ fn parse_credential_descriptor(decoder: &mut Decoder<'_>) -> Result<Vec<u8>, Cta
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn response_parsers_handle_every_initial_cbor_byte_without_panicking() {
+        for tag in 0..=u8::MAX {
+            for length in [0, 1, 23, 24, 31, 32, 63, 255] {
+                let mut bytes = vec![0xa1, 1, tag];
+                bytes.resize(bytes.len() + length, tag);
+                let _ = super::parse_authenticator_info(&bytes);
+                let _ = super::parse_key_agreement_response(&bytes);
+                let _ = super::parse_pin_token_response(&bytes);
+            }
+        }
+    }
+
     use super::*;
     use p256::{
         SecretKey,

@@ -3401,6 +3401,31 @@ mod tests {
     }
 
     #[test]
+    fn stored_records_round_trip_and_truncated_envelopes_fail_closed() {
+        let key = [1; 32];
+        for length in [0, 1, 23, 24, 255, 256, 1024] {
+            let bytes = vec![0xa5; length];
+            let encoded = encode_public_record("store", &key, &bytes).unwrap();
+            assert_eq!(
+                decode_public_record("store", &key, &encoded).unwrap(),
+                bytes
+            );
+            for end in 0..encoded.len() {
+                let prefix = &encoded[..end];
+                assert!(decode_public_record("store", &key, prefix).is_err());
+                assert!(decode_record("store", 1, &key, prefix).is_err());
+                assert!(decode_header(prefix).is_err());
+            }
+            let reference = ContentReference::for_object(&bytes);
+            let encoded = reference.to_cbor().unwrap();
+            assert_eq!(ContentReference::from_cbor(&encoded).unwrap(), reference);
+            for end in 0..encoded.len() {
+                assert!(ContentReference::from_cbor(&encoded[..end]).is_err());
+            }
+        }
+    }
+
+    #[test]
     fn new_headers_bound_scrypt_before_derivation() {
         let directory = TestDirectory::new();
         let store = open_store("scrypt", directory.0.clone());

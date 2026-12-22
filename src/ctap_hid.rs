@@ -667,6 +667,27 @@ mod tests {
     }
 
     #[test]
+    fn packetize_and_reassemble_at_every_continuation_boundary() {
+        let channel = 0x12345678;
+        for n in 0..=MAX_CONTINUATIONS {
+            let boundary = INITIAL_DATA_SIZE + n * CONTINUATION_DATA_SIZE;
+            for length in [boundary - 1, boundary, boundary + 1] {
+                let payload: Vec<_> = (0..length).map(|i| i as u8).collect();
+                let frames = packetize(channel, CTAPHID_CBOR, &payload);
+                if length > MAX_MESSAGE_SIZE {
+                    assert!(frames.is_err());
+                    continue;
+                }
+                let mut io = ScriptedHid::new(vec![], frames.unwrap());
+                assert_eq!(
+                    read_message(&mut io, channel, CTAPHID_CBOR, Duration::from_secs(1)).unwrap(),
+                    payload
+                );
+            }
+        }
+    }
+
+    #[test]
     fn packetization_matches_ctaphid_initial_and_continuation_layout() {
         let payload = (0u8..100).collect::<Vec<_>>();
         let packets = packetize(0x0102_0304, CTAPHID_CBOR, &payload).unwrap();
