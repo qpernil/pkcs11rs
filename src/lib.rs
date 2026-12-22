@@ -838,14 +838,22 @@ use pkcs11::*;
 mod test;
 
 fn str_pad(src: &str, dst: &mut [u8]) {
-    let src = src.as_bytes();
-    let src_len = src.len();
-    let dst_len = dst.len();
-    if src_len < dst_len {
-        dst[..src_len].copy_from_slice(src);
-        dst[src_len..].fill(32);
-    } else {
-        dst.copy_from_slice(&src[..dst_len]);
+    let end = src.floor_char_boundary(dst.len());
+    dst[..end].copy_from_slice(&src.as_bytes()[..end]);
+    dst[end..].fill(b' ');
+}
+
+#[test]
+fn fixed_fields_truncate_on_utf8_boundaries() {
+    let mut field = [0; 4];
+    for (input, expected) in [
+        ("ab€", "ab  "),
+        ("a€!", "a€"),
+        ("abcde", "abcd"),
+        ("x", "x   "),
+    ] {
+        str_pad(input, &mut field);
+        assert_eq!(std::str::from_utf8(&field).unwrap(), expected);
     }
 }
 
