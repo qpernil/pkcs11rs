@@ -949,6 +949,11 @@ fn sign(
             None
         };
         if let Some(digest) = &mut digest {
+            // ECDSA uses the leftmost order bits. Bound hashes we compute here
+            // before handing them to raw signers, which reject oversized input.
+            if piv_is_hashed_ecdsa(operation.mechanism) {
+                digest.truncate(required / 2);
+            }
             super::signature_hash::normalize(&mut operation.mechanism, digest)?;
         }
         let data = digest.as_deref().unwrap_or(&buffered_data);
