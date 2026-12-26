@@ -190,9 +190,6 @@ fn software_sign(
                 .map_err(|_| Error::from(CKR_DATA_LEN_RANGE))
         }
         SoftwarePrivateKeyMaterial::Montgomery(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
-        SoftwarePrivateKeyMaterial::Signing(key) if matches!(key.key_kind(), KeyKind::MlDsa(_)) => {
-            shared_ml_dsa_sign(key, pqc_parameters, data)
-        }
         SoftwarePrivateKeyMaterial::Signing(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::MlKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
         SoftwarePrivateKeyMaterial::HybridKem(_) => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
@@ -212,30 +209,48 @@ fn shared_signing_error(error: software_key_core::software_signing::SoftwareSign
     }
 }
 
-fn shared_ml_dsa_sign(
-    key: &SoftwareSigningKey,
-    parameters: Option<&PqcSignatureParameters>,
+fn sign_ml_dsa(
+    ctx: &mut SlotContext,
+    session_handle: CK_SESSION_HANDLE,
+    operation: &mut SignatureOperation,
     data: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let key = match key {
-        SoftwareSigningKey::MlDsa(key) => key,
-        _ => return Err(CKR_KEY_TYPE_INCONSISTENT.into()),
-    };
-    let parameters = parameters.ok_or(CKR_MECHANISM_PARAM_INVALID)?;
-    if parameters.prehash.is_some() {
-        return super::hash_ml_dsa::sign(key, parameters, data);
+    let parameters = operation
+        .pqc_parameters
+        .as_ref()
+        .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+    let mu = super::signature_hash::finish_ml_dsa(
+        operation.prehash_state.take(),
+        operation.public_key.as_ref(),
+        parameters,
+        data,
+    )?;
+    match &operation.key {
+        KeyMaterial::SoftwarePrivate(SoftwarePrivateKeyMaterial::Signing(
+            SoftwareSigningKey::MlDsa(key),
+        )) => key
+            .sign_external_mu_with_randomization(&mu, parameters.randomization())
+            .map_err(|error| match error {
+                MlDsaError::RandomnessUnavailable => CKR_RANDOM_NO_RNG.into(),
+                _ => CKR_FUNCTION_FAILED.into(),
+            }),
+        KeyMaterial::PivPrivate {
+            slot, algorithm, ..
+        } => ctx._get_session(session_handle)?.1.piv_sign(
+            *slot,
+            *algorithm,
+            piv::SignInput::ExternalMu(&mu),
+            operation.piv_pin_policy.unwrap_or(0),
+            Some(parameters),
+        ),
+        KeyMaterial::YubiHsm { id, .. } => {
+            let command = YubiHsmCommand::sign_ml_dsa(*id, parameters.hedge_variant, &mu)?;
+            ctx._get_session(session_handle)?
+                .1
+                .yubihsm_command(&command)
+        }
+        _ => Err(CKR_KEY_TYPE_INCONSISTENT.into()),
     }
-    key.sign(data, &parameters.context, parameters.randomization())
-        .map_err(|error| match error {
-            MlDsaError::RandomnessUnavailable => Error::from(CKR_RANDOM_NO_RNG),
-            MlDsaError::InvalidContext => Error::from(CKR_MECHANISM_PARAM_INVALID),
-            MlDsaError::InvalidSeedLength
-            | MlDsaError::InvalidExpandedPrivateKey
-            | MlDsaError::InvalidPrivateKey => Error::from(CKR_KEY_TYPE_INCONSISTENT),
-            MlDsaError::InvalidPublicKey
-            | MlDsaError::InvalidSignature
-            | MlDsaError::SigningFailed => Error::from(CKR_FUNCTION_FAILED),
-        })
 }
 
 pub(crate) use crate::key_mechanisms::hmac_key_type_and_length;
@@ -534,6 +549,17 @@ fn sign_init(
             KeyMaterial::PivPrivate { algorithm, .. }
                 if piv_sign_mechanism_supported(*algorithm, mechanism.mechanism)
         );
+        if piv_mechanism_supported
+            && pqc_parameters
+                .as_ref()
+                .is_some_and(|p| p.hedge_variant != CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE)
+            && !ctx
+                .get_slot(slot_id)?
+                .ccid_login_connector()
+                .is_some_and(|c| c.supports_virtual_piv_pqc())
+        {
+            return Err(CKR_MECHANISM_PARAM_INVALID.into());
+        }
         let openpgp_mechanism_supported = matches!(
             &object.material,
             KeyMaterial::OpenPgpPrivate { algorithm, .. }
@@ -593,12 +619,22 @@ fn sign_init(
             }
             _ => None,
         };
+        let public_key = if is_ml_dsa_mechanism(mechanism.mechanism) {
+            Some(object.projected_public_key()?)
+        } else {
+            object.public_key.clone()
+        };
+        let prehash_state = super::signature_hash::context(
+            mechanism.mechanism,
+            public_key.as_ref(),
+            pqc_parameters.as_ref(),
+        )?;
         ctx.get_session_context_mut(session_handle)?.sign_operation = Some(SignatureOperation {
             multipart: false,
             verification_signature: None,
-            prehash_state: super::signature_hash::context(mechanism.mechanism),
+            prehash_state,
             key: object.material.clone(),
-            public_key: object.public_key.clone(),
+            public_key,
             slot_id,
             requires_login: object.private,
             always_authenticate: object
@@ -940,28 +976,32 @@ fn sign(
             .sign_operation
             .take()
             .ok_or(CKR_OPERATION_NOT_INITIALIZED)?;
-        let mut buffered_data = operation.buffer;
-        let mut digest = if let Some(mut hash) = operation.prehash_state {
-            hash.update(data);
-            Some(hash.finalize())
-        } else {
-            buffered_data
-                .try_reserve(data.len())
-                .map_err(|_| CKR_HOST_MEMORY)?;
-            buffered_data.extend_from_slice(data);
-            None
-        };
-        if let Some(digest) = &mut digest {
-            // ECDSA uses the leftmost order bits. Bound hashes we compute here
-            // before handing them to raw signers, which reject oversized input.
-            if piv_is_hashed_ecdsa(operation.mechanism) {
-                digest.truncate(required / 2);
-            }
-            super::signature_hash::normalize(&mut operation.mechanism, digest)?;
-        }
-        let data = digest.as_deref().unwrap_or(&buffered_data);
-
+        let composite = composite_ml_dsa_mechanism(operation.mechanism);
         let signature_result = (|| -> Result<Vec<u8>, Error> {
+            if is_ml_dsa_mechanism(operation.mechanism) {
+                return sign_ml_dsa(ctx, session_handle, &mut operation, data);
+            }
+            let mut buffered_data = operation.buffer;
+            let mut digest = if let Some(mut hash) = operation.prehash_state {
+                hash.update(data);
+                Some(hash.finalize())
+            } else {
+                buffered_data
+                    .try_reserve(data.len())
+                    .map_err(|_| CKR_HOST_MEMORY)?;
+                buffered_data.extend_from_slice(data);
+                None
+            };
+            if let Some(digest) = &mut digest {
+                // ECDSA uses the leftmost order bits. Bound hashes we compute here
+                // before handing them to raw signers, which reject oversized input.
+                if piv_is_hashed_ecdsa(operation.mechanism) {
+                    digest.truncate(required / 2);
+                }
+                super::signature_hash::normalize(&mut operation.mechanism, digest)?;
+            }
+            let data = digest.as_deref().unwrap_or(&buffered_data);
+
             match &operation.key {
                 KeyMaterial::SoftwarePrivate(key) => software_sign(
                     key,
@@ -1021,7 +1061,7 @@ fn sign(
                     let response = ctx._get_session(session_handle)?.1.piv_sign(
                         *slot,
                         *algorithm,
-                        &input,
+                        piv::SignInput::Data(&input),
                         operation.piv_pin_policy.unwrap_or(0),
                         operation.pqc_parameters.as_ref(),
                     )?;
@@ -1098,15 +1138,6 @@ fn sign(
                                 .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
                             data,
                         )?
-                    } else if operation.pqc_parameters.is_some() {
-                        YubiHsmCommand::sign_ml_dsa(
-                            *id,
-                            operation
-                                .pqc_parameters
-                                .as_ref()
-                                .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
-                            data,
-                        )?
                     } else {
                         yubihsm_asymmetric_signature_command(
                             operation.mechanism,
@@ -1134,7 +1165,7 @@ fn sign(
             }
         })();
         let signature_bytes = signature_result?;
-        let valid_length = match composite_ml_dsa_mechanism(operation.mechanism) {
+        let valid_length = match composite {
             Some(suite) => {
                 (suite.ml_dsa().signature_length() + 8..=required).contains(&signature_bytes.len())
             }

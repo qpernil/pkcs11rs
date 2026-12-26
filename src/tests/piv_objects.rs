@@ -88,62 +88,62 @@ fn piv_edwards_and_montgomery_parameters_match_ykcs11() {
     }
 }
 
+#[derive(Debug)]
+struct SecurityStatusConnector {
+    login: std::cell::Cell<crate::CcidLoginState>,
+}
+
+impl crate::Connector for SecurityStatusConnector {
+    fn as_debug(&self) -> &dyn std::fmt::Debug {
+        self
+    }
+
+    fn manufacturer(&self) -> &str {
+        "Test"
+    }
+
+    fn product(&self) -> &str {
+        "PIV security-status connector"
+    }
+
+    fn major(&self) -> u8 {
+        5
+    }
+
+    fn minor(&self) -> u8 {
+        7
+    }
+
+    fn is_present(&self) -> bool {
+        true
+    }
+
+    fn buffer_size(&self) -> usize {
+        256
+    }
+
+    fn ccid_login_state(&self) -> Option<crate::CcidLoginState> {
+        Some(self.login.get())
+    }
+
+    fn set_ccid_login_state(&self, state: crate::CcidLoginState) -> Result<(), crate::Error> {
+        self.login.set(state);
+        Ok(())
+    }
+
+    fn transmit<'a>(
+        &self,
+        _send_buffer: &[u8],
+        receive_buffer: &'a mut [u8],
+        _timeout: std::time::Duration,
+    ) -> Result<&'a [u8], crate::Error> {
+        receive_buffer[..2].copy_from_slice(&[0x69, 0x82]);
+        Ok(&receive_buffer[..2])
+    }
+}
+
 #[test]
 fn piv_management_authentication_failure_clears_the_selected_applet_guard() {
-    #[derive(Debug)]
-    struct SecurityStatusConnector {
-        login: std::cell::Cell<crate::CcidLoginState>,
-    }
-
-    impl crate::Connector for SecurityStatusConnector {
-        fn as_debug(&self) -> &dyn std::fmt::Debug {
-            self
-        }
-
-        fn manufacturer(&self) -> &str {
-            "Test"
-        }
-
-        fn product(&self) -> &str {
-            "PIV security-status connector"
-        }
-
-        fn major(&self) -> u8 {
-            5
-        }
-
-        fn minor(&self) -> u8 {
-            7
-        }
-
-        fn is_present(&self) -> bool {
-            true
-        }
-
-        fn buffer_size(&self) -> usize {
-            256
-        }
-
-        fn ccid_login_state(&self) -> Option<crate::CcidLoginState> {
-            Some(self.login.get())
-        }
-
-        fn set_ccid_login_state(&self, state: crate::CcidLoginState) -> Result<(), crate::Error> {
-            self.login.set(state);
-            Ok(())
-        }
-
-        fn transmit<'a>(
-            &self,
-            _send_buffer: &[u8],
-            receive_buffer: &'a mut [u8],
-            _timeout: std::time::Duration,
-        ) -> Result<&'a [u8], crate::Error> {
-            receive_buffer[..2].copy_from_slice(&[0x69, 0x82]);
-            Ok(&receive_buffer[..2])
-        }
-    }
-
     let connector = std::rc::Rc::new(SecurityStatusConnector {
         login: std::cell::Cell::new(crate::CcidLoginState::Public),
     });
@@ -266,6 +266,138 @@ fn piv_and_openpgp_mechanisms_keep_native_ranges_without_unrelated_software_keys
         (255, 521)
     );
     assert_ne!(openpgp_ecdh.flags & CKF_HW as CK_FLAGS, 0);
+}
+
+#[test]
+fn physical_piv_firmware_gates_standalone_pqc_and_excludes_virtual_extensions() {
+    let mut piv = crate::PivSlot::new_with_device(
+        std::rc::Rc::new(FailingConnector),
+        crate::piv::PIV_AID.to_vec(),
+        std::sync::Arc::new(crate::device::DeviceContext::test()),
+    );
+    for (major, minor, patch, supported) in [
+        (0, 0, 0, false),
+        (5, 9, 9, false),
+        (6, 0, 0, true),
+        (7, 0, 0, true),
+    ] {
+        piv.version = crate::piv::Version {
+            major,
+            minor,
+            patch,
+        };
+        let mechanisms = crate::Slot::mechanisms(&piv);
+        let flags = |kind| mechanisms.iter().find(|m| m.type_ == kind).map(|m| m.flags);
+        for (kind, operations) in [
+            (
+                CKM_ML_DSA_KEY_PAIR_GEN as CK_MECHANISM_TYPE,
+                CKF_GENERATE_KEY_PAIR,
+            ),
+            (CKM_ML_KEM_KEY_PAIR_GEN as _, CKF_GENERATE_KEY_PAIR),
+            (CKM_ML_DSA as _, CKF_SIGN | CKF_VERIFY),
+            (CKM_HASH_ML_DSA as _, CKF_SIGN | CKF_VERIFY),
+            (CKM_ML_KEM as _, CKF_ENCAPSULATE | CKF_DECAPSULATE),
+        ]
+        .into_iter()
+        .chain(crate::HASH_ML_DSA_MECHANISMS.map(|kind| (kind, CKF_SIGN | CKF_VERIFY)))
+        {
+            assert_eq!(
+                flags(kind),
+                supported.then_some((operations | CKF_HW) as CK_FLAGS),
+                "firmware {major}, mechanism {kind:#x}"
+            );
+        }
+        for kind in [
+            crate::CKM_PKCS11RS_MLKEM768_P256,
+            crate::CKM_PKCS11RS_MLKEM768_X25519,
+            crate::CKM_PKCS11RS_MLKEM1024_P384,
+            crate::CKM_PKCS11RS_MLDSA44_P256,
+            crate::CKM_PKCS11RS_MLDSA65_P384,
+            crate::CKM_PKCS11RS_MLDSA87_P384,
+            crate::CKM_PKCS11RS_MLDSA44_ED25519,
+        ] {
+            assert_eq!(flags(kind), None);
+        }
+    }
+}
+
+#[test]
+fn standard_piv_advertises_hash_ml_dsa_but_rejects_explicit_hedging_at_init() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    finalize_for_test();
+    assert_eq!(
+        crate::api::C_Initialize(std::ptr::null_mut()),
+        CKR_OK as CK_RV
+    );
+    let mut piv = crate::PivSlot::new_with_device(
+        std::rc::Rc::new(SecurityStatusConnector {
+            login: std::cell::Cell::new(crate::CcidLoginState::User),
+        }),
+        crate::piv::PIV_AID.to_vec(),
+        std::sync::Arc::new(crate::device::DeviceContext::test()),
+    );
+    piv.version = crate::piv::Version {
+        major: 6,
+        minor: 0,
+        patch: 0,
+    };
+    piv.keys.push(crate::PivKey {
+        slot: crate::piv::Slot::CardAuthentication,
+        algorithm: crate::piv::Algorithm::MlDsa44,
+        public_key: crate::PivPublicKey::Raw(vec![0x42; 1312]),
+        attestation: std::rc::Rc::new(std::cell::RefCell::new(crate::LazyCache::Unattempted)),
+        pin_policy: 1,
+        touch_policy: 1,
+        origin: crate::piv::ORIGIN_IMPORTED,
+    });
+    let key = crate::Slot::token_objects(&piv, TEST_SLOT_ID)
+        .unwrap()
+        .into_iter()
+        .find(|key| key.class == CKO_PRIVATE_KEY as CK_OBJECT_CLASS)
+        .unwrap();
+    let session = crate::Slot::open_session(&mut piv, TEST_SLOT_ID, CKF_SERIAL_SESSION as _);
+    install_test_slot_with_backend(TEST_SLOT_ID, Box::new(piv));
+    {
+        let child = test_slot_context(TEST_SLOT_ID);
+        let mut ctx = child.lock().unwrap();
+        ctx.sessions
+            .insert(TEST_SESSION_HANDLE, crate::SessionContext::new(session));
+        ctx.login_role = Some(crate::LoginRole::User);
+        ctx.memory_objects.insert(42, key);
+    }
+    crate::register_session_slot(TEST_SESSION_HANDLE, TEST_SLOT_ID).unwrap();
+    let kind = CKM_HASH_ML_DSA_SHA256 as CK_MECHANISM_TYPE;
+    let mut info = CK_MECHANISM_INFO {
+        ulMinKeySize: 0,
+        ulMaxKeySize: 0,
+        flags: 0,
+    };
+    assert_eq!(
+        crate::C_GetMechanismInfo(TEST_SLOT_ID, kind, &mut info),
+        CKR_OK as CK_RV
+    );
+    assert_eq!(info.flags, (CKF_HW | CKF_SIGN | CKF_VERIFY) as CK_FLAGS);
+    for (hedge, result) in [
+        (CKH_DETERMINISTIC_REQUIRED, CKR_MECHANISM_PARAM_INVALID),
+        (CKH_HEDGE_REQUIRED, CKR_MECHANISM_PARAM_INVALID),
+        (CKH_HEDGE_PREFERRED, CKR_OK),
+    ] {
+        let mut options = CK_SIGN_ADDITIONAL_CONTEXT {
+            hedgeVariant: hedge as _,
+            pContext: std::ptr::null_mut(),
+            ulContextLen: 0,
+        };
+        let mut mechanism = CK_MECHANISM {
+            mechanism: kind,
+            pParameter: std::ptr::from_mut(&mut options).cast(),
+            ulParameterLen: std::mem::size_of_val(&options) as _,
+        };
+        assert_eq!(
+            crate::api::C_SignInit(TEST_SESSION_HANDLE, &mut mechanism, 42),
+            result as CK_RV
+        );
+    }
+    finalize_for_test();
 }
 
 #[test]

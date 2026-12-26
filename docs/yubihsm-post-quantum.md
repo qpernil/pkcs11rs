@@ -36,22 +36,23 @@ validation rejects malformed and inconsistent material. PKCS #11 imports accept
 available or the expanded key otherwise. Device persistence uses the same
 seed-preferred representation and restores existing seed records as well as
 expanded-only keys. Reported object lengths remain the logical seed lengths.
-ML-DSA signing uses virtual command `0x0d`, preserving PKCS #11 deterministic,
-required-randomization, preferred-randomization, and context semantics.
-Its single wire format is `key ID (u16 BE) | hedge mode (u8) | prehash (u8) |
-context length (u8) | context | input remainder`. Prehash `0` means pure;
-nonzero identifiers are the final arc of the NIST hash OID (SHA-256/384/512:
-1/2/3, SHA-224: 4, SHA3-224/256/384/512: 7/8/9/10, SHAKE128/256: 11/12).
-The caller computes the digest. The HSM checks its length and constructs
-HashML-DSA's FIPS 204 domain separator and OID. There is no input-length field.
-Clients and devices must both use the explicit prehash field.
-PKCS #11 `CKM_HASH_ML_DSA` accepts the SHA-2 and SHA-3 hash parameters documented
-in [software.md](software.md#ml-dsa-parameters-and-key-attributes). The
-hash-specific variants hash the original message in the module, including
-SHAKE128/256, and support incremental multipart signing and verification.
-Update hashes each input part; Final sends only the digest to the device.
-Both prehash interfaces use the same device request and perform HashML-DSA's
-private-key operation inside the HSM.
+
+Standalone ML-DSA uses virtual command `SignMlDsa` (`0x0d`). The request
+body is exactly 67 bytes, `key ID (u16 BE) | hedge mode (u8) | μ (64 bytes)`.
+Modes 0, 1 and 2 select deterministic signing, required randomization and
+preferred randomization respectively. The HSM enforces key permissions and
+performs the private operation, including any randomization. The response is
+the raw signature. This internal protocol requires matching client and device
+builds.
+
+PKCS11RS uses the same [streaming μ computation](piv.md#streaming-ml-dsa-through-external-μ)
+for software, PIV and virtual YubiHSM keys. Pure ML-DSA streams the message
+into the representative. The ten hash-specific HashML-DSA mechanisms stream
+the selected hash. Generic `CKM_HASH_ML_DSA` takes a single caller-supplied
+digest. PKCS11RS checks the digest length and incorporates the hash OID for
+both HashML-DSA paths. All three paths bind the public key, domain and context
+on the host. The HSM cannot check those inputs from μ alone. Verification
+computes μ locally from the expected inputs and projected public key.
 
 PKCS #11 ML-KEM encapsulation runs locally using the public material. Native
 decapsulation uses command `0x0f`, whose request is the key ID followed by the

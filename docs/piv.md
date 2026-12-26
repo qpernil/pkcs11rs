@@ -88,19 +88,21 @@ The protocol layer implements:
 - Yubico version, serial, and key metadata commands;
 - PIV `GET DATA` certificate retrieval;
 - `GENERAL AUTHENTICATE` signing, RSA deciphering, EC/X25519 key agreement,
-  and virtual ML-KEM decapsulation.
+  and ML-KEM decapsulation.
 
 The client supports the four standard slots (`9A`, `9C`, `9D`, `9E`) and retired
 key slots (`82` through `95`). The attestation slot (`F9`) is exposed as its
 static certificate object, not as a normal public/private key slot. RSA-1024
 through RSA-4096, P-256, P-384, Ed25519, and X25519 protocol identifiers are
-recognized. The virtual YubiKey Gadget also exposes the
-[YubiKit PIV](https://github.com/Yubico/yubikey-manager/blob/1efbdce82fd4753a184cd7163e783505bc7d5997/crates/yubikit/src/piv.rs)
-identifiers `E2`–`E4` for ML-DSA-44/65/87 and `E5`–`E7` for ML-KEM-512/768/1024. PQC mechanisms
-are enabled for native keys only on the virtual Gadget, not on physical
-YubiKeys. Native PC/SC readers identify the virtual device by the `YubiKey Gadget`
-reader name; the embedded transport advertises its capability directly. Software
-session-key mechanisms remain available on either slot.
+recognized. The [YubiKit PIV client](https://github.com/Yubico/yubikey-manager/blob/1efbdce82fd4753a184cd7163e783505bc7d5997/crates/yubikit/src/piv.rs#L1424-L1434)
+assigns `E2`–`E4` to ML-DSA-44/65/87 and `E5`–`E7` to ML-KEM-512/768/1024.
+The provider enables these standalone algorithms for native PIV keys on
+firmware 6.0.0 and later and on virtual YubiKeys regardless of version.
+The firmware threshold follows YubiKit's generation and import checks.
+Tests cover simulated firmware versions and virtual cards. Physical PQC
+hardware remains unqualified. Native PC/SC readers identify the virtual
+device by the `YubiKey Gadget` reader name. The embedded transport advertises
+its extensions directly.
 Firmware and FIPS restrictions still apply.
 
 When a slot reports the default PIN policy, `9C` uses `ALWAYS`, `9E` uses
@@ -146,56 +148,76 @@ RSA raw, PKCS #1 v1.5, OAEP, PSS, and hashed RSA mechanisms are supported for
 the applicable slots. The host performs padding and digest encoding while the
 YubiKey performs the private RSA operation. `CKM_ECDSA` and its hashed variants
 convert the card's DER signature to the PKCS #11 fixed-width `r || s` format,
-while `CKM_EDDSA` returns the card's Ed25519 signature. Hash-specific RSA,
-ECDSA and HashML-DSA multipart operations hash each input part in the module
-and retain only the hash state; Final sends the digest or RSA DigestInfo to
-the private operation. Raw mechanisms, EdDSA and pure ML-DSA retain complete
-input buffers.
-On the virtual Gadget, `CKM_ML_DSA_KEY_PAIR_GEN`, `CKM_ML_DSA`, `CKM_HASH_ML_DSA`,
-and all ten `CKM_HASH_ML_DSA_<hash>` variants,
-`CKM_ML_KEM_KEY_PAIR_GEN`, and `CKM_ML_KEM` use the same PKCS #11 key types,
-`CKA_PARAMETER_SET` values, and sign/verify or encapsulate/decapsulate calls as
-YubiHSM slots. ML-DSA signing accepts the standard `CK_SIGN_ADDITIONAL_CONTEXT`
-structure, including all three hedging modes and contexts up to 255 bytes.
-Public verification and ML-KEM encapsulation run in the module. Private
-signing and decapsulation run in the PIV applet.
+while `CKM_EDDSA` returns the card's Ed25519 signature. Hash-specific RSA and
+ECDSA multipart operations hash each input part in the module. Final sends the
+digest or RSA DigestInfo to the private operation. Raw RSA, raw ECDSA and EdDSA
+retain complete input buffers.
 
-| Standalone algorithm | Public key in generation and metadata | Import seed | `GENERAL AUTHENTICATE` request |
-| --- | --- | --- | --- |
-| ML-DSA | `87` | `09` | `7C { 82 empty, [87 context], 81 message }` |
-| ML-KEM | `88` | `0A` | `7C { 82 empty, 86 ciphertext }` |
-
-Both return the signature or shared secret in `7C { 82 result }`.
-The default signing mode omits private options. Explicit randomized or
-deterministic signing adds the virtual card's hedging tag `89`.
-
-Private import accepts a 32-byte ML-DSA or 64-byte ML-KEM `CKA_SEED`, expanded private
-`CKA_VALUE`, or both. Shared software-key-core validation rejects malformed
-or inconsistent components. The adapter sends the seed when available and
-uses extension tag `0B` for an expanded key when the seed is absent.
-The virtual applet also accepts both tags and checks their consistency.
-Use matching client and virtual card versions for standalone PQC operations.
-The wire tags do not affect stored keys, which retain the seed when available
-and the expanded encoding otherwise. Key generation and import require management authentication. Protect
-private-key import APDUs with SCP03 or SCP11 when confidentiality is required.
 `CKM_ECDH1_DERIVE` and
 `CKM_ECDH1_COFACTOR_DERIVE` support `CKD_NULL` for P-256, P-384, and X25519;
 the derived secret is returned as a sensitive generic secret object. This
 derive surface is an extension to the current YKCS11 mechanism list.
 
-HashML-DSA uses extension tag `8A` with a one-byte prehash identifier.
-Omission or zero selects pure ML-DSA. Nonzero values select the NIST hash OID's
-final arc, as documented in [yubihsm-post-quantum.md](yubihsm-post-quantum.md).
-Tag `81` holds the complete message for pure signing or a caller-computed
-digest for HashML-DSA. The applet constructs the FIPS 204 signing input without
-hashing the original message. TLV framing supplies context and input lengths.
+### Standalone post-quantum mechanisms
+
+The PIV slot advertises `CKF_GENERATE_KEY_PAIR` for `CKM_ML_DSA_KEY_PAIR_GEN`
+and `CKM_ML_KEM_KEY_PAIR_GEN`, `CKF_SIGN` and `CKF_VERIFY` for `CKM_ML_DSA`,
+`CKM_HASH_ML_DSA` and all ten `CKM_HASH_ML_DSA_<hash>` variants, and
+`CKF_ENCAPSULATE` and `CKF_DECAPSULATE` for `CKM_ML_KEM`. These mechanisms
+carry `CKF_HW` following the PIV backend convention. Verification and
+encapsulation run in the module. The card performs private signing and
+decapsulation. Key types and `CKA_PARAMETER_SET` values match the YubiHSM slots.
+
+| Standalone algorithm | Public key in generation and metadata | Import seed | `GENERAL AUTHENTICATE` request |
+| --- | --- | --- | --- |
+| Pure ML-DSA | `87` | `09` | `7C { 82 empty, 88 μ }` |
+| HashML-DSA | `87` | `09` | `7C { 82 empty, 88 μ }` |
+| ML-KEM | `88` | `0A` | `7C { 82 empty, 86 ciphertext }` |
+
+The result is `7C { 82 signature-or-secret }`. ML-DSA contexts can contain
+up to 255 bytes. The `hedgeVariant` parameter selects signing behavior.
+There is no separate mechanism flag for deterministic signing.
+`CKH_HEDGE_PREFERRED` uses the card default and sends no private options.
+Physical PIV keys reject `CKH_HEDGE_REQUIRED` and `CKH_DETERMINISTIC_REQUIRED`
+at `C_SignInit` with `CKR_MECHANISM_PARAM_INVALID`. Virtual keys support both
+through tag `89` for message, external μ and composite signatures.
+
+Private import accepts a 32-byte ML-DSA or 64-byte ML-KEM `CKA_SEED`.
+When both seed and expanded `CKA_VALUE` are supplied, software-key-core checks
+their consistency and the adapter sends the seed. Expanded-only import uses
+virtual tag `0B` and returns `CKR_ATTRIBUTE_VALUE_INVALID` on physical cards.
+Generation and import require management authentication. Protect private-key
+import APDUs with SCP03 or SCP11 when confidentiality is required.
+
+### Streaming ML-DSA through external μ
+
+For all three standalone parameter sets, `C_SignInit` and `C_VerifyInit`
+bind the raw public key and context to an incremental SHAKE256 state for
+`CKM_ML_DSA`. Updates absorb the original message in arbitrary chunks.
+Single-part calls use the same state. With `H(x) = SHAKE256(x, 64 bytes)`,
+pure mode computes `μ = H(H(pk) || 00 || len(ctx) || ctx || message)`.
+The domain byte and context length are each one byte. Verification computes
+its own μ from the expected message, key and context. Neither operation
+buffers the message. Output length queries and short-buffer retries preserve
+signing state without contacting the card.
+
 `CKM_HASH_ML_DSA` requires `CK_HASH_SIGN_ADDITIONAL_CONTEXT` and supports the
 SHA-2 and SHA-3 parameters and single-part operations documented in
 [software.md](software.md#ml-dsa-parameters-and-key-attributes). The
 hash-specific variants accept the original message, use optional
 `CK_SIGN_ADDITIONAL_CONTEXT`, and support single-part and multipart calls.
-The module hashes each input part and sends only the final digest to the applet;
-the wire request is the same as for client-prehashed input.
+Both HashML-DSA paths compute
+`μ = H(H(pk) || 01 || len(ctx) || ctx || DER(hash OID) || digest)`.
+
+In both pure and prehash modes the card receives only the 64-byte μ and any
+explicit virtual hedging option. PIN and touch policies apply. The applet
+also accepts direct messages in `81` with optional context in `87` from
+other clients. The input tag distinguishes these requests even for 64-byte
+messages. The PKCS #11 API takes only messages or digests from applications.
+Use matching provider and virtual card versions for HashML-DSA and composite signing. The applet rejects tag
+`8A`. Stored keys are unaffected.
+
+### Virtual PIV extensions
 
 The virtual PIV extension also exposes `MLKEM768-P256`,
 `MLKEM768-X25519`, and `MLKEM1024-P384` as algorithms `E8`, `E9`, and `EA`

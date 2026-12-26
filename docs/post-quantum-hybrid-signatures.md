@@ -44,7 +44,10 @@ usage flags and `CKA_ALLOWED_MECHANISMS` apply. Cross-construction use returns
 controls apply to ML-DSA. The classical component signs deterministically.
 `C_Sign`/`C_Verify` and their multipart counterparts take the original message.
 The module incrementally computes PH(M), using SHA-256 for `MLDSA44_P256` and
-SHA-512 for the other constructions. There is no client-prehashed PKCS #11 variant.
+SHA-512 for the other constructions. Signing and verification retain only
+the hash state as the message arrives. The same PH(M) binds both components,
+so standalone ML-DSA μ cannot serve as the composite signing input. There is
+no client-prehashed PKCS #11 variant.
 
 The signature is the fixed-width ML-DSA signature followed by the 64-byte
 Ed25519 signature or a variable-length DER ECDSA signature. Length queries
@@ -85,9 +88,9 @@ native algorithms.
 
 Virtual PIV generation returns `7F49 { 87 composite-public-key }`. Import uses
 tag `09` containing the complete composite private encoding. Signing uses
-`GENERAL AUTHENTICATE` with `7C { 82 empty, 8A prehash-id, 81 PH(M) }`, optional
-context tag `88`, and the existing hedging tag `89`. Prehash must be `1`
-(SHA-256) for `EB` or `3` (SHA-512) for `EC`/`ED`/`EE`. Generated keys can be
+`GENERAL AUTHENTICATE` with `7C { 82 empty, 81 PH(M) }`, optional
+context tag `88`, and the existing hedging tag `89`. The algorithm fixes PH(M) to
+SHA-256 for `EB` or SHA-512 for `EC`/`ED`/`EE`. Generated keys can be
 attested with the standard composite SPKI OID; composite keys are not supported
 as PIV F9 attestation issuers.
 
@@ -95,7 +98,7 @@ Virtual YubiHSM uses `SignCompositeMlDsa` (`0x12`) and capability
 `sign-composite-ml-dsa` (`0x3f`). The request is
 `key-id (u16 BE) | hedge-mode | prehash-id | context-length | context | PH(M)`.
 Hedge modes are 0 deterministic, 1 required randomization, and 2 preferred
-randomization. The same fixed prehash identifiers and digest lengths apply.
+randomization. Prehash identifiers are `1` for SHA-256 and `3` for SHA-512, as fixed by the suite.
 Generation, complete private import, public retrieval, persistence and
 generated-key attestation reuse the asymmetric-object lifecycle. Only the
 `firmware-full` profile exposes this extension.
@@ -116,7 +119,10 @@ the stronger SUF-CMA property. This implementation does not enable composite
 certificate trust in the separate certificate-chain validator or add CMS/TLS
 protocol negotiation.
 
-### Deployed PQC matrix
+### Historical deployment qualification
+
+This result applies to the listed revisions. It predates the external μ
+request format for standalone ML-DSA and the Ed25519 composite profile.
 
 The release matrix passed all twelve profiles on 2026-12-03 against virtual
 YubiHSM `99000001`, embedded in the AArch64 connector on `ubuntu4`. The

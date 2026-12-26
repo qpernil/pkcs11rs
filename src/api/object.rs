@@ -1731,12 +1731,8 @@ fn build_imported_key_material(
         {
             use software_key_core::post_quantum::{MlDsaError, MlDsaPrivateKey};
             let parameter = required_parameter_set(&mut components)?;
-            let parameter_set = match parameter {
-                x if x == CKP_ML_DSA_44 as CK_ULONG => MlDsaParameterSet::MlDsa44,
-                x if x == CKP_ML_DSA_65 as CK_ULONG => MlDsaParameterSet::MlDsa65,
-                x if x == CKP_ML_DSA_87 as CK_ULONG => MlDsaParameterSet::MlDsa87,
-                _ => return Err(CKR_ATTRIBUTE_VALUE_INVALID.into()),
-            };
+            let parameter_set =
+                ml_dsa_parameter_set(parameter).ok_or(CKR_ATTRIBUTE_VALUE_INVALID)?;
             let seed = components.remove(&(CKA_SEED as CK_ATTRIBUTE_TYPE));
             let expanded = components.remove(&(CKA_VALUE as CK_ATTRIBUTE_TYPE));
             if seed.is_none() && expanded.is_none() {

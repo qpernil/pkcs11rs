@@ -217,7 +217,7 @@ impl Connector for EmbeddedVirtualYubiKeyConnector {
         "Embedded Virtual YubiKey"
     }
 
-    fn supports_piv_pqc(&self) -> bool {
+    fn supports_virtual_piv_pqc(&self) -> bool {
         true
     }
 
@@ -547,7 +547,7 @@ mod tests {
                 &connector,
                 crate::piv::Slot::Retired1,
                 crate::piv::Algorithm::EccP256,
-                &[0x31; 32],
+                crate::piv::SignInput::Data(&[0x31; 32]),
                 None,
             )
             .unwrap();
@@ -558,7 +558,7 @@ mod tests {
                 &connector,
                 crate::piv::Slot::Retired1,
                 crate::piv::Algorithm::EccP256,
-                &[0x31; 32],
+                crate::piv::SignInput::Data(&[0x31; 32]),
                 None,
             ),
             Err(Error::Generic(rv)) if rv == crate::CKR_USER_NOT_LOGGED_IN as crate::CK_RV
@@ -609,7 +609,7 @@ mod tests {
                     &connector,
                     crate::piv::Slot::Retired1,
                     crate::piv::Algorithm::EccP256,
-                    &[0x31; 32],
+                    crate::piv::SignInput::Data(&[0x31; 32]),
                     None,
                 )
                 .expect("PIN authentication must remain active");
@@ -644,7 +644,7 @@ mod tests {
                 &connector,
                 crate::piv::Slot::Retired1,
                 crate::piv::Algorithm::EccP256,
-                &[0x31; 32],
+                crate::piv::SignInput::Data(&[0x31; 32]),
                 None,
             )
             .expect("the APDU that cancels pending management auth must still execute normally");

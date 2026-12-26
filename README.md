@@ -86,7 +86,9 @@ software mechanism list for session keys.
 
 - **PIV** over native CCID, with RSA, ECDSA, Ed25519, ECDH/X25519,
   certificates, metadata, attestation, PIN and management-key administration,
-  touch/PIN policy, and hardware random generation. See
+  touch/PIN policy, and hardware random generation. Standalone ML-DSA,
+  HashML-DSA and ML-KEM are enabled on virtual cards and firmware 6.0.0 or
+  later, with physical PQC qualification pending. See
   [YubiKey PIV](docs/piv.md).
 - **OpenPGP** signing, RSA deciphering, ECDH, certificates, key generation and
   import, PIN administration, and OpenPGP PIN KDFs. See

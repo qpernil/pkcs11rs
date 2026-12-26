@@ -436,9 +436,14 @@ The PKCS #11 interface has no short-tag opt-in.
 
 Hash-specific RSA PKCS/PSS and ECDSA signatures use the same incremental
 hashing for single-part and multipart calls. The private operation consumes
-one digest (or RSA DigestInfo). Raw RSA/ECDSA, pure ML-DSA and EdDSA retain
-their complete-input paths. Generic client-prehashed `CKM_HASH_ML_DSA` is
-single-part only.
+one digest (or RSA DigestInfo). Raw RSA/ECDSA and EdDSA retain complete inputs.
+
+Software, PIV and virtual YubiHSM keys share the same streaming ML-DSA
+signing and verification code. Pure ML-DSA streams the original message
+into the [FIPS 204 representative μ](piv.md#streaming-ml-dsa-through-external-μ).
+Each [composite signature suite](post-quantum-hybrid-signatures.md) streams
+its specified message hash and uses the resulting digest for both components.
+Memory use is independent of message length.
 
 Both raw and hashed RSA-PSS mechanisms require `CK_RSA_PKCS_PSS_PARAMS`.
 For a hashed mechanism, `hashAlg` must match the mechanism's message hash;
@@ -542,10 +547,10 @@ and SHAKE256 (64-byte digest). They accept optional
 hedging modes as pure ML-DSA; verification ignores the hedging field.
 Single-part and multipart signing and verification are supported. Multipart
 operations hash each part at `C_SignUpdate` or `C_VerifyUpdate` and retain
-only the hash state. Final consumes the digest; length queries and short-output
-retries preserve the live hash state. Software signing consumes the digest directly; device backends
-send only the prehash identifier and digest through the existing signing
-request. Device-side HashML-DSA does not prehash the original message.
+only the hash state. Length queries and short-output retries preserve the
+live hash state. For both HashML-DSA interfaces the module constructs μ
+from the public key, HashML-DSA domain, context, hash OID and digest. Signing
+and verification use this 64-byte value on all three backends.
 
 ### SLH-DSA parameters and key attributes
 

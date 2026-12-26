@@ -1254,16 +1254,22 @@ pub(crate) fn ec_public_key_info(
     Some(der_tlv(0x30, &algorithm))
 }
 
-pub(crate) fn ml_dsa_public_key_info(
+pub(crate) fn ml_dsa_parameter_set(
     parameter_set: CK_ML_DSA_PARAMETER_SET_TYPE,
-    public_key: &[u8],
-) -> Option<Vec<u8>> {
-    let parameter_set = match parameter_set {
+) -> Option<MlDsaParameterSet> {
+    Some(match parameter_set {
         x if x == CKP_ML_DSA_44 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa44,
         x if x == CKP_ML_DSA_65 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa65,
         x if x == CKP_ML_DSA_87 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa87,
         _ => return None,
-    };
+    })
+}
+
+pub(crate) fn ml_dsa_public_key_info(
+    parameter_set: CK_ML_DSA_PARAMETER_SET_TYPE,
+    public_key: &[u8],
+) -> Option<Vec<u8>> {
+    let parameter_set = ml_dsa_parameter_set(parameter_set)?;
     shared_ml_dsa_public_key_info(parameter_set, public_key).ok()
 }
 

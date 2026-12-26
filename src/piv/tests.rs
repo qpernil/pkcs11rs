@@ -4,6 +4,7 @@ use std::{cell::RefCell, collections::VecDeque, time::Duration};
 
 #[derive(Debug)]
 struct ScriptedConnector {
+    virtual_pqc: bool,
     responses: RefCell<VecDeque<Vec<u8>>>,
     commands: RefCell<Vec<Vec<u8>>>,
 }
@@ -11,6 +12,7 @@ struct ScriptedConnector {
 impl ScriptedConnector {
     fn new(responses: Vec<Vec<u8>>) -> Self {
         Self {
+            virtual_pqc: false,
             responses: RefCell::new(responses.into()),
             commands: RefCell::new(Vec::new()),
         }
@@ -18,6 +20,9 @@ impl ScriptedConnector {
 }
 
 impl Connector for ScriptedConnector {
+    fn supports_virtual_piv_pqc(&self) -> bool {
+        self.virtual_pqc
+    }
     fn as_debug(&self) -> &dyn std::fmt::Debug {
         self
     }
@@ -337,7 +342,7 @@ fn chains_large_general_authenticate_commands() {
             &connector,
             Slot::Signature,
             Algorithm::Rsa2048,
-            &[0x33; 256],
+            SignInput::Data(&[0x33; 256]),
             None,
         )
         .unwrap();
@@ -351,10 +356,11 @@ fn chains_large_general_authenticate_commands() {
 
 #[test]
 fn ml_dsa_signing_encodes_context_and_hedging_options() {
-    let connector = ScriptedConnector::new(vec![response(
+    let mut connector = ScriptedConnector::new(vec![response(
         &encode_tlv(0x7c, &encode_tlv(0x82, &[0x5a; 8]).unwrap()).unwrap(),
         STATUS_SUCCESS,
     )]);
+    connector.virtual_pqc = true;
     let options = PqcSignatureParameters {
         prehash: None,
         hedge_variant: CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE,
@@ -366,8 +372,8 @@ fn ml_dsa_signing_encodes_context_and_hedging_options() {
                 &connector,
                 Slot::Signature,
                 Algorithm::MlDsa44,
-                b"message",
-                Some(&options)
+                SignInput::Data(b"message"),
+                Some(&options),
             )
             .unwrap(),
         [0x5a; 8],
@@ -403,7 +409,7 @@ fn yubikit_ml_dsa_requests_omit_private_options() {
                 &connector,
                 Slot::Signature,
                 Algorithm::MlDsa44,
-                b"msg",
+                SignInput::Data(b"msg"),
                 Some(&options),
             )
             .unwrap();
@@ -411,6 +417,110 @@ fn yubikit_ml_dsa_requests_omit_private_options() {
         assert_eq!(&command[..5], &[0, 0x87, 0xe2, 0x9c, expected.len() as u8]);
         assert_eq!(&command[5..5 + expected.len()], expected);
     }
+}
+
+#[test]
+fn pure_ml_dsa_distinguishes_external_mu_from_a_64_byte_message() {
+    let connector =
+        ScriptedConnector::new(vec![response(&[0x7c, 3, 0x82, 1, 1], STATUS_SUCCESS); 2]);
+    let options = PqcSignatureParameters {
+        prehash: None,
+        hedge_variant: CKH_HEDGE_PREFERRED as _,
+        context: b"ctx".to_vec(),
+    };
+    let bytes = [0xa5; 64];
+    for input in [SignInput::Data(&bytes), SignInput::ExternalMu(&bytes)] {
+        Client
+            .sign(
+                &connector,
+                Slot::Signature,
+                Algorithm::MlDsa65,
+                input,
+                Some(&options),
+            )
+            .unwrap();
+    }
+    let commands = connector.commands.borrow();
+    assert_eq!(&commands[0][5..16], b"\x7c\x49\x82\x00\x87\x03ctx\x81\x40");
+    assert_eq!(
+        &commands[1][..11],
+        &[0, 0x87, 0xe3, 0x9c, 70, 0x7c, 68, 0x82, 0, 0x88, 64]
+    );
+    assert_eq!(&commands[1][11..75], &bytes);
+}
+
+#[test]
+fn hash_ml_dsa_uses_only_yubikit_external_mu_on_standard_cards() {
+    let connector = ScriptedConnector::new(vec![response(&[0x7c, 3, 0x82, 1, 1], STATUS_SUCCESS)]);
+    let public = [0x42; 1312];
+    let mut options = PqcSignatureParameters {
+        prehash: software_key_core::post_quantum::MlDsaPrehash::from_id(1),
+        hedge_variant: CKH_HEDGE_PREFERRED as _,
+        context: b"ctx".to_vec(),
+    };
+    let sign = |params: &PqcSignatureParameters, digest: &[u8], pk: Option<&[u8]>| {
+        let mu = pk
+            .map(|public| {
+                params.prehash_mu(
+                    software_key_core::post_quantum::MlDsaParameterSet::MlDsa44,
+                    public,
+                    digest,
+                )
+            })
+            .transpose()?;
+        Client.sign(
+            &connector,
+            Slot::Signature,
+            Algorithm::MlDsa44,
+            match &mu {
+                Some(mu) => SignInput::ExternalMu(mu),
+                None => SignInput::Data(digest),
+            },
+            Some(params),
+        )
+    };
+    let digest = [0x33; 32];
+    assert!(sign(&options, &digest, None).is_err());
+    assert!(sign(&options, &digest, Some(&public[1..])).is_err());
+    assert!(sign(&options, &digest[1..], Some(&public)).is_err());
+    for hedge in [CKH_DETERMINISTIC_REQUIRED, CKH_HEDGE_REQUIRED] {
+        options.hedge_variant = hedge as _;
+        assert!(
+            matches!(sign(&options, &digest, Some(&public)), Err(Error::Generic(rv)) if rv == CKR_MECHANISM_PARAM_INVALID as crate::CK_RV)
+        );
+    }
+    assert!(connector.commands.borrow().is_empty());
+    options.hedge_variant = CKH_HEDGE_PREFERRED as _;
+    sign(&options, &digest, Some(&public)).unwrap();
+    // Independent hashlib.shake_256 vector for tr || 01 || 03 || ctx || DER(SHA-256) || digest.
+    let mu = [
+        0xfb, 0xbc, 0x9d, 0x21, 0x8e, 0x7d, 0x63, 0x78, 0x5b, 0xb3, 0xec, 0x2f, 0xef, 0x19, 0xe7,
+        0x5c, 0x40, 0x44, 0x03, 0xca, 0x8b, 0x23, 0x5f, 0x84, 0xdb, 0xfb, 0x98, 0xa3, 0x36, 0x71,
+        0xcf, 0x59, 0xe8, 0x30, 0xae, 0x0f, 0x83, 0x4e, 0x12, 0xb1, 0x24, 0xb3, 0x68, 0x80, 0x56,
+        0x55, 0xd7, 0x19, 0xcd, 0xbe, 0xa5, 0xb8, 0xae, 0x8b, 0x9f, 0xa8, 0xf0, 0x17, 0x0c, 0xfa,
+        0xde, 0x17, 0x19, 0x0b,
+    ];
+    let commands = connector.commands.borrow();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(
+        &commands[0][..11],
+        &[0, 0x87, 0xe2, 0x9c, 70, 0x7c, 68, 0x82, 0, 0x88, 64]
+    );
+    assert_eq!(&commands[0][11..75], &mu);
+}
+
+#[test]
+fn physical_piv_rejects_expanded_pqc_import_before_transmission() {
+    let connector = ScriptedConnector::new(vec![]);
+    let key = PrivateKeyImport {
+        algorithm: Algorithm::MlDsa44,
+        components: vec![(IMPORT_PQ_EXPANDED, Zeroizing::new(vec![0; 2560]))],
+        public_key: MetadataPublicKey::Raw(vec![0; 1312]),
+    };
+    assert!(
+        matches!(Client.import_private_key(&connector, Slot::Signature, &key, 0, 0), Err(Error::Generic(rv)) if rv == crate::CKR_ATTRIBUTE_VALUE_INVALID as crate::CK_RV)
+    );
+    assert!(connector.commands.borrow().is_empty());
 }
 
 #[test]

@@ -159,16 +159,7 @@ fn all_sample_commands() -> Vec<Command> {
         )
         .unwrap(),
         Command::import_rsa_wrapped(1, 26, 33, b"object", &[0; 32]).unwrap(),
-        Command::sign_ml_dsa(
-            1,
-            &crate::PqcSignatureParameters {
-                prehash: None,
-                hedge_variant: crate::CKH_DETERMINISTIC_REQUIRED as crate::CK_HEDGE_TYPE,
-                context: b"context".to_vec(),
-            },
-            b"message",
-        )
-        .unwrap(),
+        Command::sign_ml_dsa(1, crate::CKH_DETERMINISTIC_REQUIRED as _, &[0; 64]).unwrap(),
         Command::sign_composite_ml_dsa(
             1,
             crate::CompositeMlDsaConstruction::MlDsa44P256,
@@ -305,18 +296,18 @@ fn optional_fields_use_the_canonical_wire_layout() {
 
 #[test]
 fn crypto_commands_match_wire_vectors() {
-    let ml_dsa = Command::sign_ml_dsa(
-        0x1234,
-        &crate::PqcSignatureParameters {
-            prehash: None,
-            hedge_variant: crate::CKH_HEDGE_REQUIRED as crate::CK_HEDGE_TYPE,
-            context: vec![0xaa, 0xbb],
-        },
-        &[0xcc, 0xdd],
-    )
-    .unwrap();
-    assert_eq!(ml_dsa.code(), CommandCode::SignMlDsa);
-    assert_eq!(ml_dsa.data(), [0x12, 0x34, 1, 0, 2, 0xaa, 0xbb, 0xcc, 0xdd]);
+    for (variant, mode) in [
+        (crate::CKH_DETERMINISTIC_REQUIRED, 0),
+        (crate::CKH_HEDGE_REQUIRED, 1),
+        (crate::CKH_HEDGE_PREFERRED, 2),
+    ] {
+        let ml_dsa = Command::sign_ml_dsa(0x1234, variant as _, &[0xcc; 64]).unwrap();
+        assert_eq!(ml_dsa.code(), CommandCode::SignMlDsa);
+        assert_eq!(
+            ml_dsa.data(),
+            [&[0x12, 0x34, mode][..], &[0xcc; 64]].concat()
+        );
+    }
     let encapsulate = Command::encapsulate_ml_kem(0x1234);
     assert_eq!(encapsulate.code(), CommandCode::EncapsulateMlKem);
     assert_eq!(encapsulate.data(), [0x12, 0x34]);

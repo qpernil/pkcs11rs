@@ -903,7 +903,7 @@ impl crate::Connector for GadgetConnector {
     fn product(&self) -> &str {
         "YubiKey Gadget CCID"
     }
-    fn supports_piv_pqc(&self) -> bool {
+    fn supports_virtual_piv_pqc(&self) -> bool {
         true
     }
     fn major(&self) -> u8 {
@@ -1336,10 +1336,13 @@ impl crate::BackendSession for PivSigningTestSession {
         &self,
         slot: crate::piv::Slot,
         algorithm: crate::piv::Algorithm,
-        input: &[u8],
+        input: crate::piv::SignInput<'_>,
         _pin_policy: u8,
         _ml_dsa: Option<&crate::PqcSignatureParameters>,
     ) -> Result<Vec<u8>, crate::error::Error> {
+        let crate::piv::SignInput::Data(input) = input else {
+            panic!("expected classical signing input")
+        };
         assert_eq!(slot, crate::piv::Slot::Signature);
         assert_eq!(algorithm, crate::piv::Algorithm::Rsa1024);
         *self.captured.borrow_mut() = input.to_vec();
@@ -1368,10 +1371,13 @@ impl crate::BackendSession for CompositeHardwareSigningSession {
         &self,
         _slot: crate::piv::Slot,
         algorithm: crate::piv::Algorithm,
-        input: &[u8],
+        input: crate::piv::SignInput<'_>,
         _pin_policy: u8,
         _ml_dsa: Option<&crate::PqcSignatureParameters>,
     ) -> Result<Vec<u8>, crate::error::Error> {
+        let crate::piv::SignInput::Data(input) = input else {
+            panic!("expected classical signing input")
+        };
         match algorithm {
             crate::piv::Algorithm::Rsa2048 => crate::rsa_private_operation(&self.rsa, input),
             crate::piv::Algorithm::EccP256 => {

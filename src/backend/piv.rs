@@ -146,31 +146,6 @@ pub(crate) fn piv_ec_parameters(algorithm: piv::Algorithm) -> Option<&'static [u
     }
 }
 
-pub(crate) fn piv_algorithm_supported(
-    version: piv::Version,
-    algorithm: piv::Algorithm,
-    virtual_pqc: bool,
-) -> bool {
-    if piv_composite_ml_dsa(algorithm).is_some()
-        || piv_pq_parameter_set(algorithm).is_some()
-        || matches!(
-            algorithm,
-            piv::Algorithm::HybridMlKem768P256
-                | piv::Algorithm::HybridMlKem768X25519
-                | piv::Algorithm::HybridMlKem1024P384
-        )
-    {
-        return virtual_pqc;
-    }
-    !matches!(
-        algorithm,
-        piv::Algorithm::Rsa3072
-            | piv::Algorithm::Rsa4096
-            | piv::Algorithm::Ed25519
-            | piv::Algorithm::X25519
-    ) || (version.major, version.minor) >= (5, 7)
-}
-
 pub(crate) fn piv_effective_pin_policy(slot: piv::Slot, policy: u8) -> u8 {
     if policy != 0 {
         return policy;
@@ -451,9 +426,34 @@ pub(crate) fn piv_sign_mechanism_supported(
 }
 
 impl PivSlot {
-    fn supports_pq(&self) -> bool {
-        self.connector.supports_piv_pqc()
+    fn supports_standalone_pqc(&self) -> bool {
+        self.reported_version().major >= 6 || self.connector.supports_virtual_piv_pqc()
     }
+
+    fn supports_algorithm(&self, algorithm: piv::Algorithm) -> bool {
+        if piv_pq_parameter_set(algorithm).is_some() {
+            return self.supports_standalone_pqc();
+        }
+        if piv_composite_ml_dsa(algorithm).is_some()
+            || matches!(
+                algorithm,
+                piv::Algorithm::HybridMlKem768P256
+                    | piv::Algorithm::HybridMlKem768X25519
+                    | piv::Algorithm::HybridMlKem1024P384
+            )
+        {
+            return self.connector.supports_virtual_piv_pqc();
+        }
+        let version = self.reported_version();
+        !matches!(
+            algorithm,
+            piv::Algorithm::Rsa3072
+                | piv::Algorithm::Rsa4096
+                | piv::Algorithm::Ed25519
+                | piv::Algorithm::X25519
+        ) || (version.major, version.minor) >= (5, 7)
+    }
+
     pub(crate) fn new_with_device(
         connector: Rc<dyn Connector>,
         application_aid: Vec<u8>,
@@ -814,9 +814,7 @@ impl Slot for PivSlot {
                 let algorithm = metadata
                     .algorithm
                     .and_then(piv::Algorithm::from_id)
-                    .filter(|algorithm| {
-                        piv_algorithm_supported(self.version, *algorithm, self.supports_pq())
-                    })?;
+                    .filter(|algorithm| self.supports_algorithm(*algorithm))?;
                 let public_key = metadata
                     .public_key
                     .as_deref()
@@ -840,7 +838,7 @@ impl Slot for PivSlot {
                 .as_deref()
                 .and_then(piv_algorithm_from_certificate);
             if let (Some(algorithm), Some(value)) = (certificate_algorithm, certificate.clone())
-                && piv_algorithm_supported(self.version, algorithm, self.supports_pq())
+                && self.supports_algorithm(algorithm)
             {
                 self.certificates.push(PivCertificate {
                     slot,
@@ -857,7 +855,7 @@ impl Slot for PivSlot {
             } else if let (Some(certificate), Some(algorithm)) =
                 (certificate.as_deref(), certificate_algorithm)
             {
-                if !piv_algorithm_supported(self.version, algorithm, self.supports_pq()) {
+                if !self.supports_algorithm(algorithm) {
                     continue;
                 }
                 let Ok(public_key) = piv_public_key_from_certificate(algorithm, certificate) else {
@@ -1030,7 +1028,7 @@ impl Slot for PivSlot {
                 CKF_GENERATE_KEY_PAIR as CK_FLAGS,
             );
         }
-        if self.supports_pq() {
+        if self.connector.supports_virtual_piv_pqc() {
             for suite in CompositeMlDsaConstruction::ALL {
                 let size = suite.public_key_length() as CK_ULONG;
                 add(
@@ -1046,6 +1044,33 @@ impl Slot for PivSlot {
                     (CKF_SIGN | CKF_VERIFY) as _,
                 );
             }
+            for (operation, generation, size) in [
+                (
+                    CKM_PKCS11RS_MLKEM768_P256,
+                    CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
+                    1249,
+                ),
+                (
+                    CKM_PKCS11RS_MLKEM768_X25519,
+                    CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN,
+                    1216,
+                ),
+                (
+                    CKM_PKCS11RS_MLKEM1024_P384,
+                    CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN,
+                    1665,
+                ),
+            ] {
+                add(
+                    operation,
+                    size,
+                    size,
+                    (CKF_ENCAPSULATE | CKF_DECAPSULATE) as CK_FLAGS,
+                );
+                add(generation, size, size, CKF_GENERATE_KEY_PAIR as CK_FLAGS);
+            }
+        }
+        if self.supports_standalone_pqc() {
             add(
                 CKM_ML_DSA as CK_MECHANISM_TYPE,
                 1312,
@@ -1079,31 +1104,6 @@ impl Slot for PivSlot {
                 1568,
                 CKF_GENERATE_KEY_PAIR as CK_FLAGS,
             );
-            for (operation, generation, size) in [
-                (
-                    CKM_PKCS11RS_MLKEM768_P256,
-                    CKM_PKCS11RS_MLKEM768_P256_KEY_PAIR_GEN,
-                    1249,
-                ),
-                (
-                    CKM_PKCS11RS_MLKEM768_X25519,
-                    CKM_PKCS11RS_MLKEM768_X25519_KEY_PAIR_GEN,
-                    1216,
-                ),
-                (
-                    CKM_PKCS11RS_MLKEM1024_P384,
-                    CKM_PKCS11RS_MLKEM1024_P384_KEY_PAIR_GEN,
-                    1665,
-                ),
-            ] {
-                add(
-                    operation,
-                    size,
-                    size,
-                    (CKF_ENCAPSULATE | CKF_DECAPSULATE) as CK_FLAGS,
-                );
-                add(generation, size, size, CKF_GENERATE_KEY_PAIR as CK_FLAGS);
-            }
         }
         mechanisms.push(MechanismDetails {
             type_: CKM_ECDH1_DERIVE as CK_MECHANISM_TYPE,
@@ -1147,7 +1147,7 @@ impl Slot for PivSlot {
         pin_policy: u8,
         touch_policy: u8,
     ) -> Result<(), Error> {
-        if !piv_algorithm_supported(self.reported_version(), algorithm, self.supports_pq()) {
+        if !self.supports_algorithm(algorithm) {
             return Err(CKR_MECHANISM_INVALID.into());
         }
         let public_key = observe_piv_authentication_result(
@@ -1181,7 +1181,7 @@ impl Slot for PivSlot {
         pin_policy: u8,
         touch_policy: u8,
     ) -> Result<(), Error> {
-        if !piv_algorithm_supported(self.reported_version(), key.algorithm, self.supports_pq()) {
+        if !self.supports_algorithm(key.algorithm) {
             return Err(CKR_MECHANISM_INVALID.into());
         }
         observe_piv_authentication_result(
@@ -1210,7 +1210,7 @@ impl Slot for PivSlot {
     }
     fn piv_import_certificate(&mut self, slot: piv::Slot, certificate: &[u8]) -> Result<(), Error> {
         let algorithm = piv_algorithm_from_certificate(certificate).ok_or(CKR_DATA_INVALID)?;
-        if !piv_algorithm_supported(self.reported_version(), algorithm, self.supports_pq()) {
+        if !self.supports_algorithm(algorithm) {
             return Err(CKR_KEY_TYPE_INCONSISTENT.into());
         }
         let data = observe_piv_authentication_result(
@@ -1251,7 +1251,7 @@ impl Slot for PivSlot {
         if let Some(slot) = piv::data_object_mapping(object_id).and_then(|mapping| mapping.slot) {
             let certificate = piv::decode_certificate_object(value)?;
             let algorithm = piv_algorithm_from_certificate(&certificate).ok_or(CKR_DATA_INVALID)?;
-            if !piv_algorithm_supported(self.reported_version(), algorithm, self.supports_pq()) {
+            if !self.supports_algorithm(algorithm) {
                 return Err(CKR_KEY_TYPE_INCONSISTENT.into());
             }
             observe_piv_authentication_result(
@@ -1709,7 +1709,7 @@ impl BackendSession for PivSession {
         &self,
         slot: piv::Slot,
         algorithm: piv::Algorithm,
-        input: &[u8],
+        input: piv::SignInput<'_>,
         pin_policy: u8,
         ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {

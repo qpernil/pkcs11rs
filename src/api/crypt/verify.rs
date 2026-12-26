@@ -4,7 +4,7 @@ use super::sign::{
 };
 use crate::backed_object::projected_public_key_material;
 use crate::*;
-use software_key_core::post_quantum::{MlDsaError, MlDsaParameterSet, verify_ml_dsa};
+use software_key_core::post_quantum::{MlDsaError, verify_ml_dsa_mu};
 use software_key_core::rsa_signing::{
     RsaConstructionError, rsa_verify_pkcs1v15_digest, rsa_verify_pkcs1v15_payload,
     rsa_verify_pss_digest, rsa_verify_raw,
@@ -222,12 +222,21 @@ fn verify_init_with_signature(
         } else {
             None
         };
+        let key = asymmetric_key.unwrap_or_else(|| object.material.clone());
+        let prehash_state = super::signature_hash::context(
+            mechanism.mechanism,
+            match &key {
+                KeyMaterial::Public(public) => Some(public),
+                _ => None,
+            },
+            pqc_parameters.as_ref(),
+        )?;
         ctx.get_session_context_mut(session_handle)?
             .verify_operation = Some(SignatureOperation {
             multipart: false,
             verification_signature,
-            prehash_state: super::signature_hash::context(mechanism.mechanism),
-            key: asymmetric_key.unwrap_or_else(|| object.material.clone()),
+            prehash_state,
+            key,
             public_key: object.public_key.clone(),
             slot_id,
             requires_login: object.private,
@@ -318,6 +327,34 @@ fn verify_with_mode(
         // SAFETY: The caller keeps data readable for its declared length until this operation
         // returns.
         let data = unsafe { from_raw_parts(data, data_len as usize) }?;
+        let signature = match operation.verification_signature.as_deref() {
+            Some(signature) => signature,
+            // SAFETY: The caller keeps signature readable for its declared length until this
+            // operation returns.
+            None => unsafe { from_raw_parts(signature, signature_len as usize) }?,
+        };
+        if is_ml_dsa_mechanism(operation.mechanism) {
+            let KeyMaterial::Public(
+                public @ PublicKeyMaterial::MlDsa {
+                    parameter_set,
+                    public_key,
+                },
+            ) = &operation.key
+            else {
+                return Err(CKR_KEY_TYPE_INCONSISTENT.into());
+            };
+            let parameters = operation
+                .pqc_parameters
+                .as_ref()
+                .ok_or(CKR_MECHANISM_PARAM_INVALID)?;
+            let mu = super::signature_hash::finish_ml_dsa(
+                operation.prehash_state,
+                Some(public),
+                parameters,
+                data,
+            )?;
+            return ml_dsa_verify(*parameter_set, public_key, &mu, signature);
+        }
         let mut buffered_data = operation.buffer;
         let mut digest = if let Some(mut state) = operation.prehash_state {
             state.update(data);
@@ -330,12 +367,6 @@ fn verify_with_mode(
             super::signature_hash::normalize(&mut operation.mechanism, digest)?;
         }
         let data = digest.as_deref().unwrap_or(&buffered_data);
-        let signature = match operation.verification_signature.as_deref() {
-            Some(signature) => signature,
-            // SAFETY: The caller keeps signature readable for its declared length until this
-            // operation returns.
-            None => unsafe { from_raw_parts(signature, signature_len as usize) }?,
-        };
         if let Some((_, full_length)) = hmac_key_type_and_length(operation.mechanism) {
             let expected_length = operation.mac_length.unwrap_or(full_length);
             if signature.len() != expected_length {
@@ -465,19 +496,6 @@ fn verify_with_mode(
                 )
                 .map_err(composite_ml_dsa_error)
             }
-            KeyMaterial::Public(PublicKeyMaterial::MlDsa {
-                parameter_set,
-                public_key,
-            }) if operation.pqc_parameters.is_some() => ml_dsa_verify(
-                *parameter_set,
-                public_key,
-                operation
-                    .pqc_parameters
-                    .as_ref()
-                    .ok_or(CKR_MECHANISM_PARAM_INVALID)?,
-                data,
-                signature,
-            ),
             KeyMaterial::Public(PublicKeyMaterial::Ec {
                 parameters,
                 public_key,
@@ -514,33 +532,17 @@ fn verify_with_mode(
 fn ml_dsa_verify(
     parameter_set: CK_ML_DSA_PARAMETER_SET_TYPE,
     public_key: &[u8],
-    parameters: &PqcSignatureParameters,
-    data: &[u8],
+    mu: &[u8; 64],
     signature: &[u8],
 ) -> Result<(), Error> {
-    let parameter_set = match parameter_set {
-        x if x == CKP_ML_DSA_44 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa44,
-        x if x == CKP_ML_DSA_65 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa65,
-        x if x == CKP_ML_DSA_87 as CK_ML_DSA_PARAMETER_SET_TYPE => MlDsaParameterSet::MlDsa87,
-        _ => return Err(CKR_KEY_TYPE_INCONSISTENT.into()),
-    };
+    let parameter_set = ml_dsa_parameter_set(parameter_set).ok_or(CKR_KEY_TYPE_INCONSISTENT)?;
     if signature.len() != parameter_set.signature_length() {
         return Err(CKR_SIGNATURE_LEN_RANGE.into());
     }
     if public_key.len() != parameter_set.public_key_length() {
         return Err(CKR_KEY_TYPE_INCONSISTENT.into());
     }
-    if parameters.prehash.is_some() {
-        return super::hash_ml_dsa::verify(parameter_set, public_key, parameters, data, signature);
-    }
-    verify_ml_dsa(
-        parameter_set,
-        public_key,
-        data,
-        &parameters.context,
-        signature,
-    )
-    .map_err(|error| match error {
+    verify_ml_dsa_mu(parameter_set, public_key, mu, signature).map_err(|error| match error {
         MlDsaError::InvalidPublicKey
         | MlDsaError::InvalidSeedLength
         | MlDsaError::InvalidExpandedPrivateKey

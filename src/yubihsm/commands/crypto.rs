@@ -2,6 +2,16 @@ use super::protocol::*;
 use crate::{CKR_DATA_LEN_RANGE, error::Error};
 use zeroize::Zeroizing;
 
+fn hedge_mode(variant: crate::CK_HEDGE_TYPE) -> Result<u8, Error> {
+    use crate::*;
+    match variant {
+        x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => Ok(0),
+        x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => Ok(1),
+        x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => Ok(2),
+        _ => Err(CKR_MECHANISM_PARAM_INVALID.into()),
+    }
+}
+
 impl Command {
     pub(crate) fn encapsulate_ml_kem(key_id: u16) -> Self {
         Self {
@@ -35,42 +45,32 @@ impl Command {
         parameters: &crate::PqcSignatureParameters,
         digest: &[u8],
     ) -> Result<Self, Error> {
-        let mut parameters = parameters.clone();
-        parameters.prehash = software_key_core::post_quantum::MlDsaPrehash::from_id(
-            if suite == crate::CompositeMlDsaConstruction::MlDsa44P256 {
-                1
-            } else {
-                3
-            },
-        );
-        let mut command = Self::sign_ml_dsa(key_id, &parameters, digest)?;
-        command.code = CommandCode::SignCompositeMlDsa;
-        Ok(command)
+        if digest.len() != suite.prehash().size() {
+            return Err(CKR_DATA_LEN_RANGE.into());
+        }
+        let hash_id = if suite == crate::CompositeMlDsaConstruction::MlDsa44P256 {
+            1
+        } else {
+            3
+        };
+        let length = u8::try_from(parameters.context.len())
+            .map_err(|_| crate::CKR_MECHANISM_PARAM_INVALID)?;
+        let mut payload = key_id.to_be_bytes().to_vec();
+        payload.extend_from_slice(&[hedge_mode(parameters.hedge_variant)?, hash_id, length]);
+        payload.extend_from_slice(&parameters.context);
+        payload.extend_from_slice(digest);
+        Self::from_vec(CommandCode::SignCompositeMlDsa, payload)
     }
 
     pub(crate) fn sign_ml_dsa(
         key_id: u16,
-        parameters: &crate::PqcSignatureParameters,
-        message: &[u8],
+        hedge_variant: crate::CK_HEDGE_TYPE,
+        mu: &[u8; 64],
     ) -> Result<Self, Error> {
-        use crate::*;
-        let mode = match parameters.hedge_variant {
-            x if x == CKH_DETERMINISTIC_REQUIRED as CK_HEDGE_TYPE => 0,
-            x if x == CKH_HEDGE_REQUIRED as CK_HEDGE_TYPE => 1,
-            x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => 2,
-            _ => return Err(CKR_MECHANISM_PARAM_INVALID.into()),
-        };
-        let length =
-            u8::try_from(parameters.context.len()).map_err(|_| CKR_MECHANISM_PARAM_INVALID)?;
-        let mut payload = key_id.to_be_bytes().to_vec();
-        payload.extend_from_slice(&[mode, parameters.prehash.map_or(0, |hash| hash.id()), length]);
-        payload.extend_from_slice(&parameters.context);
-        if let Some(hash) = parameters.prehash
-            && message.len() != hash.digest_length()
-        {
-            return Err(CKR_DATA_LEN_RANGE.into());
-        }
-        payload.extend_from_slice(message);
+        let mut payload = Vec::with_capacity(67);
+        payload.extend_from_slice(&key_id.to_be_bytes());
+        payload.push(hedge_mode(hedge_variant)?);
+        payload.extend_from_slice(mu);
         Self::from_vec(CommandCode::SignMlDsa, payload)
     }
 

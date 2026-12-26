@@ -794,6 +794,12 @@ pub(crate) fn parse_attestation_metadata(certificate: &[u8]) -> Result<Metadata,
     })
 }
 
+/// The input form is explicit because a raw message can also be 64 bytes.
+pub(crate) enum SignInput<'a> {
+    Data(&'a [u8]),
+    ExternalMu(&'a [u8; 64]),
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct Client;
 
@@ -1141,6 +1147,9 @@ impl Client {
         let mut request = Zeroizing::new(Vec::new());
         for (tag, component) in &key.components {
             if *tag == IMPORT_PQ_EXPANDED {
+                if !connector.supports_virtual_piv_pqc() {
+                    return Err(crate::CKR_ATTRIBUTE_VALUE_INVALID.into());
+                }
                 use software_key_core::post_quantum::{
                     MlDsaParameterSet as Dsa, MlKemParameterSet as Kem,
                 };
@@ -1282,9 +1291,16 @@ impl Client {
         connector: &dyn Connector,
         slot: Slot,
         algorithm: Algorithm,
-        input: &[u8],
+        signing_input: SignInput<'_>,
         ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {
+        let input: &[u8] = match signing_input {
+            SignInput::Data(data) => data,
+            SignInput::ExternalMu(mu) => mu,
+        };
+        if !matches!(signing_input, SignInput::Data(_)) && ml_dsa.is_none() {
+            return Err(CKR_MECHANISM_PARAM_INVALID.into());
+        }
         if let Some(length) = algorithm.rsa_input_length() {
             if input.len() != length {
                 return Err(CKR_DATA_LEN_RANGE.into());
@@ -1306,50 +1322,27 @@ impl Client {
         ) {
             return Err(CKR_FUNCTION_NOT_SUPPORTED.into());
         }
-        let composite_parameters = if let Some(suite) = crate::piv_composite_ml_dsa(algorithm) {
-            let mut parameters = ml_dsa.cloned().ok_or(CKR_MECHANISM_PARAM_INVALID)?;
-            parameters.prehash = software_key_core::post_quantum::MlDsaPrehash::from_id(
-                if suite == crate::CompositeMlDsaConstruction::MlDsa44P256 {
-                    1
-                } else {
-                    3
-                },
-            );
-            Some(parameters)
-        } else {
-            None
-        };
-        let ml_dsa = composite_parameters.as_ref().or(ml_dsa);
+        let composite = crate::piv_composite_ml_dsa(algorithm);
+        if let Some(suite) = composite {
+            if ml_dsa.is_none() {
+                return Err(CKR_MECHANISM_PARAM_INVALID.into());
+            }
+            if input.len() != suite.prehash().size() {
+                return Err(CKR_DATA_LEN_RANGE.into());
+            }
+        }
         let mut extra = Vec::new();
         if let Some(parameters) = ml_dsa {
-            if !matches!(
-                algorithm,
-                Algorithm::MlDsa44
-                    | Algorithm::MlDsa65
-                    | Algorithm::MlDsa87
-                    | Algorithm::CompositeMlDsa44P256
-                    | Algorithm::CompositeMlDsa65P384
-                    | Algorithm::CompositeMlDsa87P384
-                    | Algorithm::CompositeMlDsa44Ed25519
-            ) || parameters.context.len() > 255
+            if composite.is_none()
+                && !matches!(
+                    algorithm,
+                    Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87
+                )
             {
                 return Err(CKR_MECHANISM_PARAM_INVALID.into());
             }
-            if let Some(hash) = parameters.prehash
-                && input.len() != hash.digest_length()
-            {
-                return Err(CKR_DATA_LEN_RANGE.into());
-            }
-            if let Some(hash) = parameters.prehash {
-                extra.extend_from_slice(&encode_tlv(0x8a, &[hash.id()])?);
-            }
-            if !parameters.context.is_empty() {
-                let tag = if composite_parameters.is_some() {
-                    0x88
-                } else {
-                    0x87
-                };
-                extra.extend_from_slice(&encode_tlv(tag, &parameters.context)?);
+            if parameters.context.len() > 255 {
+                return Err(CKR_MECHANISM_PARAM_INVALID.into());
             }
             let hedge = match parameters.hedge_variant {
                 x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => None,
@@ -1358,7 +1351,21 @@ impl Client {
                 _ => return Err(CKR_MECHANISM_PARAM_INVALID.into()),
             };
             if let Some(hedge) = hedge {
+                if !connector.supports_virtual_piv_pqc() {
+                    return Err(CKR_MECHANISM_PARAM_INVALID.into());
+                }
                 extra.extend_from_slice(&encode_tlv(0x89, &[hedge])?);
+            }
+            match (signing_input, parameters.prehash) {
+                (SignInput::ExternalMu(mu), _) if composite.is_none() => {
+                    return self.general_authenticate(connector, slot, algorithm, 0x88, mu, &extra);
+                }
+                (SignInput::Data(_), None) => {}
+                _ => return Err(CKR_MECHANISM_PARAM_INVALID.into()),
+            }
+            if !parameters.context.is_empty() {
+                let tag = if composite.is_some() { 0x88 } else { 0x87 };
+                extra.extend_from_slice(&encode_tlv(tag, &parameters.context)?);
             }
         }
         self.general_authenticate(connector, slot, algorithm, 0x81, input, &extra)

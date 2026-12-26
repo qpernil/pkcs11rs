@@ -977,7 +977,7 @@ pub(crate) trait BackendSession {
         &self,
         _slot: piv::Slot,
         _algorithm: piv::Algorithm,
-        _input: &[u8],
+        _input: piv::SignInput<'_>,
         _pin_policy: u8,
         _ml_dsa: Option<&PqcSignatureParameters>,
     ) -> Result<Vec<u8>, Error> {
