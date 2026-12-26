@@ -1466,20 +1466,25 @@ HMAC/HKDF and AES corpora. Provider tests separately exercise mechanism
 parameters, direct/multipart equivalence, hash-state lifetime and embedded
 PIV/YubiHSM signing transports.
 
-CI requires the `pqc_matrix` provider suite across software slots, virtual PIV
-APDUs, and the virtual YubiHSM secure channel in release builds. Full matrices
-are ignored by ordinary debug test runs; focused key-validation regression tests
-remain enabled in debug. Each backend exercises:
+CI runs the `pqc_matrix` provider suite in release builds across software
+slots, virtual PIV APDUs and the virtual YubiHSM secure channel. Debug runs
+include focused key-validation regression tests and skip the full matrix.
+
+Coverage on each backend includes the following cases.
 
 - ML-DSA-44/65/87 with pure signing, every supported client-prehashed
-  `CKM_HASH_ML_DSA` hash, and all ten hash-specific signing mechanisms;
-- RFC 10073 Composite ML-DSA-44/P-256, ML-DSA-65/P-384 and ML-DSA-87/P-384;
+  `CKM_HASH_ML_DSA` hash and all ten hash-specific signing mechanisms
+- RFC 10073 Composite ML-DSA-44/P-256, ML-DSA-44/Ed25519, ML-DSA-65/P-384
+  and ML-DSA-87/P-384
+- Streaming signing and verification of 1 MiB + 1 byte inputs for pure ML-DSA,
+  all ten hash-specific variants and every composite suite, with checks that
+  the message buffer stays unallocated
 - ML-KEM-512/768/1024 and all three concrete hybrid KEMs
-  (`MLKEM768-P256`, `MLKEM768-X25519`, `MLKEM1024-P384`);
-- single-part/multipart signatures, empty and 255-byte contexts, all signing
-  hedging modes, signature corruption and pure/prehash domain separation;
+  (`MLKEM768-P256`, `MLKEM768-X25519`, `MLKEM1024-P384`)
+- Single-part and multipart signatures, empty and 255-byte contexts, all signing
+  hedging modes, signature corruption and pure/prehash domain separation
 - KEM output sizes, buffer retries, shared-secret agreement, truncated and
-  corrupted ciphertexts, and rejection of mismatched hybrid constructions.
+  corrupted ciphertexts, and rejection of mismatched hybrid constructions
 
 The shared core tests use the published RFC 10073 encodings, signatures, and
 certificates. Focused provider tests also verify the published signatures

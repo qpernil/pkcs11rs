@@ -111,6 +111,8 @@ and PKCS #8 encodings, SPKI, and self-signed certificate verification. Provider
 tests apply those vectors through the PKCS #11 API. The PQC matrices exercise
 software, virtual PIV APDUs and authenticated virtual YubiHSM sessions, including
 multipart equivalence, all hedge modes, 255-byte contexts and buffer retries.
+For each suite they sign and verify a 1 MiB + 1 byte message with different
+chunk sizes and check that the message buffer stays unallocated.
 Device tests cover import, persistence, authorization and attestation. Corruption
 of either signature component is rejected.
 

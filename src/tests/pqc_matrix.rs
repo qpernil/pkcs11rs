@@ -275,8 +275,7 @@ fn assert_pure_signatures(
                 ),
                 CKR_OK as CK_RV
             );
-            // Multipart pure ML-DSA retains the full message; deterministic
-            // signatures must still agree with the single-part operation.
+            // Deterministic signatures must agree across message chunkings.
             assert_eq!(
                 crate::api::C_SignInit(session, &mut mechanism, private),
                 CKR_OK as CK_RV
@@ -325,6 +324,97 @@ fn assert_pure_signatures(
                 CKR_SIGNATURE_INVALID as CK_RV
             );
         }
+    }
+}
+
+/// Exercise messages larger than any device command and inspect both operations
+/// before finalization to ensure they only keep incremental state.
+fn assert_streaming_signature(
+    session: CK_SESSION_HANDLE,
+    public: CK_OBJECT_HANDLE,
+    private: CK_OBJECT_HANDLE,
+    case: &Case,
+    operation: CK_MECHANISM_TYPE,
+) {
+    let mut mechanism = CK_MECHANISM {
+        mechanism: operation,
+        pParameter: std::ptr::null_mut(),
+        ulParameterLen: 0,
+    };
+    let check_state = |signing| {
+        crate::with_session_context(session, |context| {
+            let session = context.sessions.get(&session).unwrap();
+            let operation = if signing {
+                &session.sign_operation
+            } else {
+                &session.verify_operation
+            };
+            let operation = operation.as_ref().unwrap();
+            assert_eq!(operation.buffer.capacity(), 0);
+            assert!(operation.prehash_state.is_some());
+            Ok(())
+        })
+        .unwrap();
+    };
+    let mut message = vec![0x5a; 1024 * 1024 + 1];
+    assert_eq!(
+        crate::api::C_SignInit(session, &mut mechanism, private),
+        CKR_OK as CK_RV
+    );
+    for part in message.chunks_mut(8191) {
+        assert_eq!(
+            crate::api::C_SignUpdate(session, part.as_mut_ptr(), part.len() as _),
+            CKR_OK as CK_RV
+        );
+    }
+    let mut size = 0;
+    assert_eq!(
+        crate::api::C_SignFinal(session, std::ptr::null_mut(), &mut size),
+        CKR_OK as CK_RV
+    );
+    assert_eq!(size as usize, case.output_length);
+    let mut signature = vec![0; size as usize];
+    size -= 1;
+    assert_eq!(
+        crate::api::C_SignFinal(session, signature.as_mut_ptr(), &mut size),
+        CKR_BUFFER_TOO_SMALL as CK_RV
+    );
+    check_state(true);
+    assert_eq!(
+        crate::api::C_SignFinal(session, signature.as_mut_ptr(), &mut size),
+        CKR_OK as CK_RV
+    );
+    signature.truncate(size as usize);
+    // Verify against the original message with the non-streaming core API.
+    let pk = read_value(session, public);
+    if let Some(suite) = crate::composite_ml_dsa_mechanism(case.operation) {
+        software_key_core::composite_ml_dsa::verify(suite, &pk, &message, b"", &signature).unwrap();
+    } else {
+        use software_key_core::post_quantum::{verify_ml_dsa, verify_ml_dsa_prehash};
+        let set = crate::ml_dsa_parameter_set(case.parameter.unwrap()).unwrap();
+        if let Some(hash) = crate::ml_dsa_module_prehash(operation) {
+            verify_ml_dsa_prehash(set, &pk, &hash.digest(&message), b"", &signature, hash).unwrap();
+        } else {
+            verify_ml_dsa(set, &pk, &message, b"", &signature).unwrap();
+        }
+    }
+    for expected in [CKR_OK, CKR_SIGNATURE_INVALID] {
+        assert_eq!(
+            crate::api::C_VerifyInit(session, &mut mechanism, public),
+            CKR_OK as CK_RV
+        );
+        for part in message.chunks_mut(32768) {
+            assert_eq!(
+                crate::api::C_VerifyUpdate(session, part.as_mut_ptr(), part.len() as _),
+                CKR_OK as CK_RV
+            );
+        }
+        check_state(false);
+        assert_eq!(
+            crate::api::C_VerifyFinal(session, signature.as_mut_ptr(), size),
+            expected as CK_RV
+        );
+        message[65536] ^= 1;
     }
 }
 
@@ -876,8 +966,12 @@ fn run_matrix(backend: Backend) {
     for (case, &(public, private)) in cases.iter().zip(&keys) {
         eprintln!("PQC matrix {backend:?}: {}", case.name);
         if crate::composite_ml_dsa_mechanism(case.operation).is_some() {
+            assert_streaming_signature(session, public, private, case, case.operation);
             super::composite_ml_dsa::assert_signatures(session, case.operation, public, private);
         } else if case.operation == CKM_ML_DSA as CK_MECHANISM_TYPE {
+            for operation in std::iter::once(case.operation).chain(crate::HASH_ML_DSA_MECHANISMS) {
+                assert_streaming_signature(session, public, private, case, operation);
+            }
             assert_pure_signatures(session, public, private, case.output_length);
             key::assert_hash_ml_dsa_roundtrip(session, public, private);
             key::assert_module_hash_ml_dsa_roundtrip(session, public, private);
