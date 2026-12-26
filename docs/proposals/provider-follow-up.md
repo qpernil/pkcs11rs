@@ -27,6 +27,20 @@ Translate a `CK_*` mechanism or template into a typed operation at the point
 where that translation improves validation or enables reuse. Avoid mechanical
 conversions that merely move Cryptoki vocabulary behind a new type name.
 
+## Migrate connector TLS to AWS-LC
+
+Evaluate AWS-LC for the HTTPS client, connector server and CLI certificate
+validation. Rustls [deprecated the ring provider constructor in 0.23.48](https://github.com/rustls/rustls/releases/tag/v%2F0.23.48).
+The goal is hybrid TLS key exchange with compatible peers. PKCS #11 PQC
+mechanisms are independent of the TLS provider.
+
+Update Rustls and ureq together, select the provider explicitly, and check
+the resolved features of rustls-webpki, including those enabled by
+software-key-core. Verify hybrid negotiation, classical interoperability,
+custom trust roots and mutual TLS. Check Linux ARM64 and Windows builds.
+On iOS, build both release XCFramework slices, link the Swift and Objective-C
+apps, compare linked sizes and test HTTPS on a device and the simulator.
+
 ## Prompt for credentials on iOS
 
 An application callback could receive the same prompt metadata as the desktop
