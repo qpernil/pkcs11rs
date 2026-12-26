@@ -272,10 +272,14 @@ fn main() {
                 _ => Cmd::SignMlDsa,
             };
             let mut data = 100u16.to_be_bytes().to_vec();
-            if a.ml_dsa().is_some() {
-                data.extend_from_slice(&[2, 0, 0]);
+            if let Some(set) = a.ml_dsa() {
+                let mut state = set.message_mu(&public(&mut d, auth, 100), b"").unwrap();
+                state.update(&message);
+                data.push(2);
+                data.extend_from_slice(&state.finalize());
+            } else {
+                data.extend_from_slice(&message);
             }
-            data.extend_from_slice(&message);
             frame(cmd, data)
         }
         "encapsulate" => frame(encap, 100u16.to_be_bytes().to_vec()),

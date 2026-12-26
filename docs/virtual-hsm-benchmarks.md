@@ -50,7 +50,9 @@ output disposal, correctness checks, and initial device setup are outside the
 timer. Native dispatch, authorization, cryptographic work, and response
 allocation are inside it. Signing uses SHA-256-size prepared digests for RSA
 and most ECDSA curves, SHA-224/384/512-size digests for the corresponding curves,
-and raw messages for EdDSA and hedged pure ML-DSA.
+and raw messages for EdDSA. For hedged pure ML-DSA the harness computes
+the 64-byte μ outside the timer and verifies the signature against the
+original message.
 
 These are core-operation measurements. HTTP, secure-session encryption,
 persistence, PKCS #11 projections/metadata, and application scheduling are

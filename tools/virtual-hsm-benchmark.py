@@ -55,6 +55,10 @@ def main():
                     if item.get('reason') == 'compiler-artifact' and item['target']['name'] == name
                     for filename in item['filenames'] if filename.endswith('.rlib'))
     core, software = library('virtual_yubihsm_core'), library('software_key_core')
+    # Cargo can place each library in its own artifact directory.
+    dependencies = sorted({Path(filename).parent for item in artifacts
+                           if item.get('reason') == 'compiler-artifact'
+                           for filename in item['filenames']})
     binaries = {}
     for mode in ('timing', 'memory'):
         executable = output / f'benchmark-{mode}'
@@ -62,7 +66,9 @@ def main():
                    str(root / 'tools/virtual-hsm-benchmark.rs'),
                    '--extern', f'virtual_yubihsm_core={core}',
                    '--extern', f'software_key_core={software}',
-                   '-L', f'dependency={core.parent}', '-o', str(executable)]
+                   '-o', str(executable)]
+        for directory in dependencies:
+            command += ['-L', f'dependency={directory}']
         if mode == 'memory':
             command += ['--cfg', 'track_heap']
         subprocess.run(command, cwd=root, check=True)
@@ -83,7 +89,7 @@ def main():
         'scope': 'Device.execute_inner with factory authorization; fresh disposable in-memory device per algorithm/operation/process',
         'excluded': 'HTTP, USB, secure-channel encryption, login, persistence, PKCS #11 metadata and host public-key verification timings',
         'timing': 'uninstrumented release executable; native command dispatch, authorization, crypto and response allocation included; request construction and output disposal excluded; 10 warmups except keygen/keypair; keygen returns native ID only, keypair also retrieves the new public key',
-        'signing': 'RSA PKCS1v1.5 and ECDSA sign prepared digests; EdDSA and pure hedged ML-DSA sign messages; message/digest length 32 except P224=28, P384/Brainpool384=48, P521/Brainpool512=64',
+        'signing': 'RSA PKCS1v1.5 and ECDSA sign prepared digests; EdDSA signs messages; hedged pure ML-DSA signs 64-byte external μ prepared outside the timer; message/digest length 32 except P224=28, P384/Brainpool384=48, P521/Brainpool512=64',
         'memory': 'separate executable using System allocator with atomic accounting of requested Rust allocation sizes; maximum extra live Rust heap above each operation baseline; excludes stack, allocator overhead and allocations made outside Rust',
         'retained_key_memory': 'Rust live-heap delta across first key generation; includes device bookkeeping and any lazily initialized caches, not a serialized key size',
         'process_memory': 'fresh-process peak RSS from /usr/bin/time; includes device initialization, preflight, warmups, runtime, heap, stack, and code pages; not an isolated per-operation stack measurement',
