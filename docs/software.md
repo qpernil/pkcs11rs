@@ -580,6 +580,42 @@ advertised on the software token. PKCS #11 tests cover all parameter sets,
 malformed imports, and output-buffer retries. The shared crate verifies a
 deterministic HashSLH-DSA known-answer vector from NIST ACVP.
 
+#### SLH-DSA buffering and the proposed RustCrypto API
+
+For pure `CKM_SLH_DSA`, the provider buffers the entire message for both
+multipart signing and multipart verification. The hash-specific
+`CKM_HASH_SLH_DSA_<hash>` mechanisms process each chunk incrementally and
+use memory independent of message length. Switching to HashSLH-DSA changes
+the signed input, so both parties must agree to use it.
+
+RustCrypto's [`slh-dsa` 0.2.0 verifier](https://github.com/RustCrypto/signatures/blob/69d25bc5ba2f1512104e0341e1155801af28d053/slh-dsa/src/verifying_key.rs#L55-L119)
+computes `H_msg` and verifies the resulting digest in one call.
+[`MultipartVerifier`](https://github.com/RustCrypto/signatures/blob/69d25bc5ba2f1512104e0341e1155801af28d053/slh-dsa/src/verifying_key.rs#L190-L194)
+accepts separate slices, but the caller must supply all of them at once.
+
+An **incremental, signature-first verifier** in RustCrypto would let
+`software-key-core` stream pure verification for all twelve parameter sets.
+The crate could keep [FIPS 205, Algorithm 20](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf#page=46)
+internal and expose just three operations.
+
+| PKCS #11 call | Proposed RustCrypto operation |
+| --- | --- |
+| `C_VerifySignatureInit` | Create an opaque verifier from the public key, signature and context. Extract `R` from the signature and initialize `H_msg` with the key and context prefix. |
+| `C_VerifySignatureUpdate` | Absorb each message chunk without retaining it. |
+| `C_VerifySignatureFinal` | Consume the state, finish `H_msg` and reuse the crate's existing digest splitting, FORS and hypertree verification. |
+
+The verifier would absorb `R || PK.seed || PK.root || 0x00 || len(ctx) || ctx`
+before the first message byte, encoding the context length in one byte.
+RustCrypto could split `HashSuite::h_msg` into initialization, update and
+finalization, keeping the SHA-2 MGF1 step or SHAKE256 output extraction
+in finalization. The existing one-shot verifier could use the same code.
+This keeps domain separation inside RustCrypto and avoids exposing an API
+that accepts an arbitrary digest.
+
+This change would only address verification. [Pure signing](https://nvlpubs.nist.gov/nistpubs/FIPS/NIST.FIPS.205.pdf#page=45)
+first reads the message to derive `R`, then reads it again to compute
+`H_msg`. The PKCS #11 signing interface cannot request a second pass.
+
 ### ML-KEM parameters and key attributes
 
 `CKM_ML_KEM_KEY_PAIR_GEN` takes no mechanism parameter. The public-key
