@@ -94,8 +94,9 @@ The client supports the four standard slots (`9A`, `9C`, `9D`, `9E`) and retired
 key slots (`82` through `95`). The attestation slot (`F9`) is exposed as its
 static certificate object, not as a normal public/private key slot. RSA-1024
 through RSA-4096, P-256, P-384, Ed25519, and X25519 protocol identifiers are
-recognized. The virtual YubiKey Gadget also exposes provisional `E2`–`E4`
-ML-DSA-44/65/87 and `E5`–`E7` ML-KEM-512/768/1024 identifiers. PQC mechanisms
+recognized. The virtual YubiKey Gadget also exposes the
+[YubiKit PIV](https://github.com/Yubico/yubikey-manager/blob/1efbdce82fd4753a184cd7163e783505bc7d5997/crates/yubikit/src/piv.rs)
+identifiers `E2`–`E4` for ML-DSA-44/65/87 and `E5`–`E7` for ML-KEM-512/768/1024. PQC mechanisms
 are enabled for native keys only on the virtual Gadget, not on physical
 YubiKeys. Native PC/SC readers identify the virtual device by the `YubiKey Gadget`
 reader name; the embedded transport advertises its capability directly. Software
@@ -155,25 +156,35 @@ and all ten `CKM_HASH_ML_DSA_<hash>` variants,
 `CKM_ML_KEM_KEY_PAIR_GEN`, and `CKM_ML_KEM` use the same PKCS #11 key types,
 `CKA_PARAMETER_SET` values, and sign/verify or encapsulate/decapsulate calls as
 YubiHSM slots. ML-DSA signing accepts the standard `CK_SIGN_ADDITIONAL_CONTEXT`
-structure, including all three hedging modes and contexts up to 255 bytes;
-the client sends provisional PIV `GENERAL AUTHENTICATE` tags `88` (context) and
-`89` (hedging mode). Public verification and ML-KEM encapsulation run in the
-module; private signing and decapsulation run in the PIV applet. Private import
-accepts a 32-byte ML-DSA or 64-byte ML-KEM `CKA_SEED`, expanded private
+structure, including all three hedging modes and contexts up to 255 bytes.
+Public verification and ML-KEM encapsulation run in the module. Private
+signing and decapsulation run in the PIV applet.
+
+| Standalone algorithm | Public key in generation and metadata | Import seed | `GENERAL AUTHENTICATE` request |
+| --- | --- | --- | --- |
+| ML-DSA | `87` | `09` | `7C { 82 empty, [87 context], 81 message }` |
+| ML-KEM | `88` | `0A` | `7C { 82 empty, 86 ciphertext }` |
+
+Both return the signature or shared secret in `7C { 82 result }`.
+The default signing mode omits private options. Explicit randomized or
+deterministic signing adds the virtual card's hedging tag `89`.
+
+Private import accepts a 32-byte ML-DSA or 64-byte ML-KEM `CKA_SEED`, expanded private
 `CKA_VALUE`, or both. Shared software-key-core validation rejects malformed
-or inconsistent components. The adapter sends a retained seed through private
-tag `09`, or the expanded key through private tag `0A` when no seed is present.
+or inconsistent components. The adapter sends the seed when available and
+uses extension tag `0B` for an expanded key when the seed is absent.
 The virtual applet also accepts both tags and checks their consistency.
-Persistence retains seedless keys in expanded form and preserves existing
-seed records. Key generation and import require management authentication. Protect
+Use matching client and virtual card versions for standalone PQC operations.
+The wire tags do not affect stored keys, which retain the seed when available
+and the expanded encoding otherwise. Key generation and import require management authentication. Protect
 private-key import APDUs with SCP03 or SCP11 when confidentiality is required.
 `CKM_ECDH1_DERIVE` and
 `CKM_ECDH1_COFACTOR_DERIVE` support `CKD_NULL` for P-256, P-384, and X25519;
 the derived secret is returned as a sensitive generic secret object. This
 derive surface is an extension to the current YKCS11 mechanism list.
 
-ML-DSA `GENERAL AUTHENTICATE` requests include tag `8A` with a one-byte prehash
-identifier: `0` selects pure ML-DSA; nonzero values select the NIST hash OID's
+HashML-DSA uses extension tag `8A` with a one-byte prehash identifier.
+Omission or zero selects pure ML-DSA. Nonzero values select the NIST hash OID's
 final arc, as documented in [yubihsm-post-quantum.md](yubihsm-post-quantum.md).
 Tag `81` holds the complete message for pure signing or a caller-computed
 digest for HashML-DSA. The applet constructs the FIPS 204 signing input without

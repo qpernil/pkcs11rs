@@ -32,6 +32,7 @@ const INS_GET_METADATA: u8 = yubikey_apdu::piv::METADATA.ins;
 const INS_MOVE_KEY: u8 = yubikey_apdu::piv::MOVE_KEY.ins;
 const INS_ATTEST: u8 = yubikey_apdu::piv::ATTEST.ins;
 const INS_SET_MANAGEMENT_KEY: u8 = yubikey_apdu::piv::SET_MANAGEMENT_KEY.ins;
+pub(crate) const IMPORT_PQ_EXPANDED: u32 = 0x0b;
 const MANAGEMENT_KEY_REFERENCE: u8 = 0x9b;
 const STATUS_SUCCESS: u16 = 0x9000;
 const CERTIFICATE_UNCOMPRESSED: u8 = 0;
@@ -114,6 +115,14 @@ impl ManagementAlgorithm {
 }
 
 impl Algorithm {
+    fn is_ml_kem(self) -> bool {
+        matches!(self, Self::MlKem512 | Self::MlKem768 | Self::MlKem1024)
+    }
+
+    pub(crate) fn pq_seed_tag(self) -> u32 {
+        if self.is_ml_kem() { 0x0a } else { 0x09 }
+    }
+
     pub(crate) fn from_id(id: u8) -> Option<Self> {
         match id {
             0x06 => Some(Self::Rsa1024),
@@ -676,11 +685,13 @@ pub(crate) fn parse_metadata_public_key(
         | Algorithm::CompositeMlDsa65P384
         | Algorithm::CompositeMlDsa87P384
         | Algorithm::CompositeMlDsa44Ed25519
-        | Algorithm::HybridMlKem1024P384 => field(&fields, 0x87)
-            .filter(|value| !value.is_empty())
-            .map(<[u8]>::to_vec)
-            .map(MetadataPublicKey::Raw)
-            .ok_or_else(|| CKR_DATA_INVALID.into()),
+        | Algorithm::HybridMlKem1024P384 => {
+            field(&fields, if algorithm.is_ml_kem() { 0x88 } else { 0x87 })
+                .filter(|value| !value.is_empty())
+                .map(<[u8]>::to_vec)
+                .map(MetadataPublicKey::Raw)
+                .ok_or_else(|| CKR_DATA_INVALID.into())
+        }
     }
 }
 
@@ -1129,7 +1140,7 @@ impl Client {
         };
         let mut request = Zeroizing::new(Vec::new());
         for (tag, component) in &key.components {
-            if *tag == 0x0a {
+            if *tag == IMPORT_PQ_EXPANDED {
                 use software_key_core::post_quantum::{
                     MlDsaParameterSet as Dsa, MlKemParameterSet as Kem,
                 };
@@ -1151,7 +1162,10 @@ impl Client {
             if component.is_empty() || component.len() > element_length {
                 return Err(CKR_KEY_SIZE_RANGE.into());
             }
-            if *tag == 0x09 && component.len() != element_length {
+            if matches!(*tag, 0x09 | 0x0a) && *tag != key.algorithm.pq_seed_tag() {
+                return Err(CKR_DATA_INVALID.into());
+            }
+            if *tag == key.algorithm.pq_seed_tag() && component.len() != element_length {
                 return Err(CKR_KEY_SIZE_RANGE.into());
             }
             let mut padded = Zeroizing::new(vec![0; element_length]);
@@ -1326,12 +1340,16 @@ impl Client {
             {
                 return Err(CKR_DATA_LEN_RANGE.into());
             }
-            extra.extend_from_slice(&encode_tlv(
-                0x8a,
-                &[parameters.prehash.map_or(0, |hash| hash.id())],
-            )?);
+            if let Some(hash) = parameters.prehash {
+                extra.extend_from_slice(&encode_tlv(0x8a, &[hash.id()])?);
+            }
             if !parameters.context.is_empty() {
-                extra.extend_from_slice(&encode_tlv(0x88, &parameters.context)?);
+                let tag = if composite_parameters.is_some() {
+                    0x88
+                } else {
+                    0x87
+                };
+                extra.extend_from_slice(&encode_tlv(tag, &parameters.context)?);
             }
             let hedge = match parameters.hedge_variant {
                 x if x == CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE => None,
@@ -1342,14 +1360,6 @@ impl Client {
             if let Some(hedge) = hedge {
                 extra.extend_from_slice(&encode_tlv(0x89, &[hedge])?);
             }
-        }
-        if ml_dsa.is_none()
-            && matches!(
-                algorithm,
-                Algorithm::MlDsa44 | Algorithm::MlDsa65 | Algorithm::MlDsa87
-            )
-        {
-            extra.extend_from_slice(&encode_tlv(0x8a, &[0])?);
         }
         self.general_authenticate(connector, slot, algorithm, 0x81, input, &extra)
     }
@@ -1398,8 +1408,8 @@ impl Client {
         if ciphertext.len() != expected {
             return Err(CKR_ENCRYPTED_DATA_LEN_RANGE.into());
         }
-        let shared =
-            self.general_authenticate(connector, slot, algorithm, 0x81, ciphertext, &[])?;
+        let tag = if algorithm.is_ml_kem() { 0x86 } else { 0x81 };
+        let shared = self.general_authenticate(connector, slot, algorithm, tag, ciphertext, &[])?;
         if shared.len() != 32 {
             return Err(CKR_DEVICE_ERROR.into());
         }
@@ -1416,8 +1426,8 @@ impl Client {
         extra: &[u8],
     ) -> Result<Vec<u8>, Error> {
         let mut dynamic = encode_tlv(0x82, &[])?;
-        dynamic.extend_from_slice(&encode_tlv(input_tag, input)?);
         dynamic.extend_from_slice(extra);
+        dynamic.extend_from_slice(&encode_tlv(input_tag, input)?);
         let request = encode_tlv(0x7c, &dynamic)?;
         let response = self.command(
             connector,

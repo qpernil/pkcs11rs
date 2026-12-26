@@ -376,7 +376,7 @@ fn ml_dsa_signing_encodes_context_and_hedging_options() {
     assert!(
         command
             .windows(9)
-            .any(|window| window == b"\x88\x07context")
+            .any(|window| window == b"\x87\x07context")
     );
     assert!(
         command
@@ -386,19 +386,72 @@ fn ml_dsa_signing_encodes_context_and_hedging_options() {
 }
 
 #[test]
-fn parses_provisional_pq_public_key_metadata() {
-    for (algorithm, length) in [
-        (Algorithm::MlDsa44, 1312),
-        (Algorithm::MlDsa65, 1952),
-        (Algorithm::MlDsa87, 2592),
-        (Algorithm::MlKem512, 800),
-        (Algorithm::MlKem768, 1184),
-        (Algorithm::MlKem1024, 1568),
+fn yubikit_ml_dsa_requests_omit_private_options() {
+    for (context, expected) in [
+        (&b""[..], &b"\x7c\x07\x82\x00\x81\x03msg"[..]),
+        (&b"ctx"[..], &b"\x7c\x0c\x82\x00\x87\x03ctx\x81\x03msg"[..]),
     ] {
-        let encoded = encode_tlv(0x87, &vec![0x42; length]).unwrap();
+        let connector =
+            ScriptedConnector::new(vec![response(&[0x7c, 3, 0x82, 1, 1], STATUS_SUCCESS)]);
+        let options = PqcSignatureParameters {
+            prehash: None,
+            hedge_variant: CKH_HEDGE_PREFERRED as CK_HEDGE_TYPE,
+            context: context.to_vec(),
+        };
+        Client
+            .sign(
+                &connector,
+                Slot::Signature,
+                Algorithm::MlDsa44,
+                b"msg",
+                Some(&options),
+            )
+            .unwrap();
+        let command = &connector.commands.borrow()[0];
+        assert_eq!(&command[..5], &[0, 0x87, 0xe2, 0x9c, expected.len() as u8]);
+        assert_eq!(&command[5..5 + expected.len()], expected);
+    }
+}
+
+#[test]
+fn yubikit_ml_kem_ciphertext_uses_tag_86() {
+    let mut responses = vec![response(&[], STATUS_SUCCESS); 3];
+    responses.push(response(
+        &[&[0x7c, 34, 0x82, 32][..], &[7; 32]].concat(),
+        STATUS_SUCCESS,
+    ));
+    let connector = ScriptedConnector::new(responses);
+    let secret = Client
+        .decapsulate(
+            &connector,
+            Slot::KeyManagement,
+            Algorithm::MlKem512,
+            &[1; 768],
+        )
+        .unwrap();
+    assert_eq!(secret, [7; 32]);
+    assert_eq!(
+        &connector.commands.borrow()[0][5..15],
+        &[0x7c, 0x82, 3, 6, 0x82, 0, 0x86, 0x82, 3, 0]
+    );
+}
+
+#[test]
+fn parses_yubikit_pq_public_key_metadata() {
+    for (algorithm, length, tag) in [
+        (Algorithm::MlDsa44, 1312, 0x87),
+        (Algorithm::MlDsa65, 1952, 0x87),
+        (Algorithm::MlDsa87, 2592, 0x87),
+        (Algorithm::MlKem512, 800, 0x88),
+        (Algorithm::MlKem768, 1184, 0x88),
+        (Algorithm::MlKem1024, 1568, 0x88),
+    ] {
+        let mut encoded = encode_tlv(tag, &vec![0x42; length]).unwrap();
         assert!(
             matches!(parse_metadata_public_key(algorithm, &encoded).unwrap(), MetadataPublicKey::Raw(key) if key.len() == length)
         );
+        encoded[0] = if tag == 0x87 { 0x88 } else { 0x87 };
+        assert!(parse_metadata_public_key(algorithm, &encoded).is_err());
     }
 }
 

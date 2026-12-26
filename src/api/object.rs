@@ -517,7 +517,14 @@ fn piv_pq_private_import(
     };
     Ok(piv::PrivateKeyImport {
         algorithm,
-        components: vec![(if has_seed { 0x09 } else { 0x0a }, serialized)],
+        components: vec![(
+            if has_seed {
+                algorithm.pq_seed_tag()
+            } else {
+                piv::IMPORT_PQ_EXPANDED
+            },
+            serialized,
+        )],
         public_key: MetadataPublicKey::Raw(public),
     })
 }
@@ -3299,7 +3306,7 @@ mod tests {
                 unreachable!();
             };
             assert_eq!(key.algorithm, algorithm);
-            assert_eq!(key.components[0].0, 0x09);
+            assert_eq!(key.components[0].0, if length == 32 { 0x09 } else { 0x0a });
             assert_eq!(key.components[0].1.len(), length);
         }
     }
