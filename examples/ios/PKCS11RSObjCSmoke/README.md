@@ -75,10 +75,13 @@ after the authenticated object list when available.
 The in-memory software slot generates fresh session keypairs on each Refresh
 and releases them when the test session closes.
 
-Signature profiles sign and verify a test message or its digest. Each advertised
-prehash mechanism is exercised once per slot. KEM profiles encapsulate,
-decapsulate, and compare the shared secrets. The report shows timings and the
-actual signature or ciphertext lengths.
+Signature profiles sign a repeated message in 256 updates and verify it in
+512 half-size updates. Pure SLH-DSA uses `C_VerifySignatureInit` to provide
+the signature before the first update. The generic `CKM_HASH_ML_DSA` and
+`CKM_HASH_SLH_DSA` mechanisms use single-part calls with the SHA-256 digest
+of the same message. Each advertised prehash mechanism runs once per slot.
+KEM profiles encapsulate, decapsulate, and compare the shared secrets.
+The report shows timings and the actual signature or ciphertext lengths.
 
 On supported devices, the apps share persistent PIV IDs 5–17 and YubiHSM IDs starting at 0x7e20,
 including the original three smoke IDs. An authorized session reuses a

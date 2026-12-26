@@ -234,10 +234,18 @@ and releases them when the test session closes.
 
 The apps match the [shared PQC profiles](../SmokePQCProfiles.h) against the
 slot's advertised generation and operation mechanisms, flags, and key size
-ranges. Signature profiles sign and verify a test message or its digest.
-Each advertised prehash mechanism is exercised once per slot. KEM profiles
-encapsulate, decapsulate, and compare the two shared secrets. PKCS #11 calls
-for a remote slot run through that slot's provider.
+ranges. Signature profiles repeat a short string to form a 1,441,792-byte
+message. Signing uses 256 updates of 5,632 bytes. Verification uses 512
+updates of 2,816 bytes. Pure SLH-DSA uses the PKCS #11 3.2
+`C_VerifySignatureInit`, `C_VerifySignatureUpdate`, and `C_VerifySignatureFinal`
+calls to supply the signature before the message.
+
+Each advertised prehash mechanism is exercised once per slot. The generic
+`CKM_HASH_ML_DSA` and `CKM_HASH_SLH_DSA` mechanisms take the SHA-256 digest
+of the same message in single-part `C_Sign` and `C_Verify` calls. Hash-specific
+mechanisms take the message in parts and compute the digest in the module.
+KEM profiles encapsulate, decapsulate, and compare the two shared secrets.
+PKCS #11 calls for a remote slot run through that slot's provider.
 
 On supported device slots, the ML-DSA, Composite ML-DSA, and KEM profiles
 use PIV IDs 5–17 (retired references 0x82–0x8E) and YubiHSM IDs starting at 0x7e20.
@@ -259,8 +267,10 @@ implementation is incomplete is shown as an advertised-mechanism failure. This
 distinction is an intentional part of the smoke test.
 
 Each generation measurement surrounds the complete `C_GenerateKeyPair` call.
-Signing timing includes `C_SignInit`, the standard signature-length query, and the
-output-producing `C_Sign`; verification includes `C_VerifyInit` and `C_Verify`.
+Signature timings include initialization, updates, and finalization. Signing
+queries the signature length with `C_SignFinal` before calling it again for
+the signature. For caller-supplied digests, signing uses the same two-call
+pattern with `C_Sign`. Timings exclude digest preparation by the caller.
 ML-KEM encapsulation includes the standard ciphertext-length query and the
 output-producing `C_EncapsulateKey`; decapsulation timing surrounds
 `C_DecapsulateKey`. The shared-secret reads and comparison occur afterward.

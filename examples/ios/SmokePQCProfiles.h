@@ -4,6 +4,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <pkcs11rs_ios.h>
 #include "SmokeSoftwareToken.h"
@@ -159,16 +160,27 @@ static inline PKCS11RSSmokeSignatureResult PKCS11RSSmokeSignAndVerify(
     CK_SESSION_HANDLE session, CK_OBJECT_HANDLE publicKey, CK_OBJECT_HANDLE privateKey,
     CK_MECHANISM_TYPE type
 ) {
-    CK_BYTE message[] = "pkcs11rs iOS PQC smoke";
+    // Repeat one small block to exercise a message larger than 1 MiB.
+    // Verification feeds the same bytes in twice as many half-size updates.
+    static const char text[] = "pkcs11rs iOS PQC smoke";
+    enum { textLength = sizeof(text) - 1, blocks = 256 };
+    CK_BYTE block[256 * textLength];
+    for (size_t i = 0; i < sizeof(block); i += textLength) {
+        memcpy(block + i, text, textLength);
+    }
+
+    // The two generic prehash mechanisms take a single caller-supplied digest.
+    const CK_BBOOL digestOnly = type == CKM_HASH_ML_DSA || type == CKM_HASH_SLH_DSA;
     CK_BYTE digest[CC_SHA256_DIGEST_LENGTH];
-    CK_BYTE_PTR data = message;
-    CK_ULONG length = sizeof(message) - 1;
     CK_MECHANISM mechanism = {type, NULL_PTR, 0};
     CK_HASH_SIGN_ADDITIONAL_CONTEXT prehash = {CKH_HEDGE_PREFERRED, NULL_PTR, 0, CKM_SHA256};
-    if (type == CKM_HASH_ML_DSA || type == CKM_HASH_SLH_DSA) {
-        CC_SHA256(message, (CC_LONG)length, digest);
-        data = digest;
-        length = sizeof(digest);
+    if (digestOnly) {
+        CC_SHA256_CTX hash;
+        CC_SHA256_Init(&hash);
+        for (size_t i = 0; i < blocks; ++i) {
+            CC_SHA256_Update(&hash, block, sizeof(block));
+        }
+        CC_SHA256_Final(digest, &hash);
         mechanism.pParameter = &prehash;
         mechanism.ulParameterLen = sizeof(prehash);
     }
@@ -179,8 +191,18 @@ static inline PKCS11RSSmokeSignatureResult PKCS11RSSmokeSignAndVerify(
     smoke.result = C_SignInit(session, &mechanism, privateKey);
     if (smoke.result != CKR_OK) return smoke;
 
-    smoke.operation = "C_Sign(size)";
-    smoke.result = C_Sign(session, data, length, NULL_PTR, &smoke.signatureLength);
+    if (digestOnly) {
+        smoke.operation = "C_Sign(size)";
+        smoke.result = C_Sign(session, digest, sizeof(digest), NULL_PTR, &smoke.signatureLength);
+    } else {
+        smoke.operation = "C_SignUpdate";
+        for (size_t i = 0; i < blocks; ++i) {
+            smoke.result = C_SignUpdate(session, block, sizeof(block));
+            if (smoke.result != CKR_OK) return smoke;
+        }
+        smoke.operation = "C_SignFinal(size)";
+        smoke.result = C_SignFinal(session, NULL_PTR, &smoke.signatureLength);
+    }
     if (smoke.result != CKR_OK) return smoke;
     CK_ULONG capacity = smoke.signatureLength;
     CK_BYTE_PTR signature = capacity == 0 ? NULL_PTR : malloc(capacity);
@@ -189,22 +211,52 @@ static inline PKCS11RSSmokeSignatureResult PKCS11RSSmokeSignAndVerify(
         return smoke;
     }
 
-    smoke.operation = "C_Sign";
-    smoke.result = C_Sign(session, data, length, signature, &smoke.signatureLength);
+    smoke.operation = digestOnly ? "C_Sign" : "C_SignFinal";
+    smoke.result = digestOnly
+        ? C_Sign(session, digest, sizeof(digest), signature, &smoke.signatureLength)
+        : C_SignFinal(session, signature, &smoke.signatureLength);
     smoke.signMilliseconds = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
     if (smoke.result == CKR_OK && (smoke.signatureLength == 0 || smoke.signatureLength > capacity)) {
         smoke.result = CKR_SIGNATURE_LEN_RANGE;
     }
-    if (smoke.result == CKR_OK) {
-        start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (smoke.result != CKR_OK) {
+        free(signature);
+        return smoke;
+    }
+
+    start = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+    if (type == CKM_SLH_DSA) {
+        // Pure SLH-DSA needs the signature before the first verification update.
+        smoke.operation = "C_VerifySignatureInit";
+        smoke.result = C_VerifySignatureInit(session, &mechanism, publicKey, signature,
+                                             smoke.signatureLength);
+        if (smoke.result != CKR_OK) goto cleanup;
+        smoke.operation = "C_VerifySignatureUpdate";
+        for (size_t i = 0; i < 2 * blocks; ++i) {
+            smoke.result = C_VerifySignatureUpdate(session, block, sizeof(block) / 2);
+            if (smoke.result != CKR_OK) goto cleanup;
+        }
+        smoke.operation = "C_VerifySignatureFinal";
+        smoke.result = C_VerifySignatureFinal(session);
+    } else {
         smoke.operation = "C_VerifyInit";
         smoke.result = C_VerifyInit(session, &mechanism, publicKey);
-        if (smoke.result == CKR_OK) {
+        if (smoke.result != CKR_OK) goto cleanup;
+        if (digestOnly) {
             smoke.operation = "C_Verify";
-            smoke.result = C_Verify(session, data, length, signature, smoke.signatureLength);
+            smoke.result = C_Verify(session, digest, sizeof(digest), signature, smoke.signatureLength);
+        } else {
+            smoke.operation = "C_VerifyUpdate";
+            for (size_t i = 0; i < 2 * blocks; ++i) {
+                smoke.result = C_VerifyUpdate(session, block, sizeof(block) / 2);
+                if (smoke.result != CKR_OK) goto cleanup;
+            }
+            smoke.operation = "C_VerifyFinal";
+            smoke.result = C_VerifyFinal(session, signature, smoke.signatureLength);
         }
-        smoke.verifyMilliseconds = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
     }
+cleanup:
+    smoke.verifyMilliseconds = (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - start) / 1e6;
     free(signature);
     return smoke;
 }
