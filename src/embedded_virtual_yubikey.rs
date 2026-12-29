@@ -369,6 +369,29 @@ mod tests {
     }
 
     #[test]
+    fn embedded_openpgp_reads_exported_fields_from_templates() {
+        use crate::openpgp::{Client, DataObject, OPENPGP_AID};
+
+        let connector = EmbeddedVirtualYubiKeyConnector::new().unwrap();
+        Client.select(&connector, &OPENPGP_AID).unwrap();
+        Client.verify_admin(&connector, b"12345678").unwrap();
+        Client
+            .put_data(&connector, DataObject::Language.tag(), b"de")
+            .unwrap();
+        for (object, expected) in [
+            (DataObject::Language, b"de".as_slice()),
+            (DataObject::Fingerprints, &[0; 60]),
+            (DataObject::GenerationTimes, &[0; 12]),
+        ] {
+            assert!(Client.get_data(&connector, object.tag()).is_err());
+            assert_eq!(
+                Client.read_data_object(&connector, object.tag()).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
     fn embedded_openpgp_client_discovers_generates_signs_and_restores_keys() {
         use crate::openpgp::{Algorithm, Client, Curve, KeyRef, PasswordRef, PublicKey};
         use signature::hazmat::PrehashVerifier;
@@ -516,7 +539,14 @@ mod tests {
             .get_info()
             .unwrap();
         assert!(info.versions.iter().any(|version| version == "FIDO_2_1"));
-        assert_eq!(info.extensions, ["previewSign"]);
+        assert_eq!(
+            info.extensions,
+            ["credProtect", "previewSign", "minPinLength"]
+        );
+        assert!(info.option("authnrCfg"));
+        assert!(info.option("setMinPINLength"));
+        assert_eq!(info.min_pin_length, Some(4));
+        assert!(!info.options.iter().any(|(name, _)| name == "ep"));
         assert!(info.option("rk"));
         assert!(info.option("clientPin"));
     }

@@ -538,6 +538,54 @@ fn standard_password_commands_match_openpgp_card_encodings() {
 }
 
 #[test]
+fn exported_data_objects_use_cardholder_and_application_templates() {
+    let cardholder = encode_tlv(0x65, b"\x5b\x03Doe\x5f\x2d\x00\x5f\x35\x011").unwrap();
+    let metadata = [
+        encode_tlv(0xc5, &[1; 60]).unwrap(),
+        encode_tlv(0xc6, &[2; 60]).unwrap(),
+        encode_tlv(0xcd, &[3; 12]).unwrap(),
+    ]
+    .concat();
+    let application = encode_tlv(0x6e, &encode_tlv(0x73, &metadata).unwrap()).unwrap();
+    for (object, outer, payload, value) in [
+        (
+            DataObject::Name,
+            0x65,
+            cardholder.as_slice(),
+            b"Doe".as_slice(),
+        ),
+        (DataObject::Language, 0x65, &cardholder, &[]),
+        (DataObject::Sex, 0x65, &cardholder, b"1"),
+        (DataObject::Fingerprints, 0x6e, &application, &[1; 60]),
+        (DataObject::CaFingerprints, 0x6e, &application, &[2; 60]),
+        (DataObject::GenerationTimes, 0x6e, &application, &[3; 12]),
+        (DataObject::LoginData, 0x5e, b"login", b"login"),
+    ] {
+        let connector = ScriptedConnector::new(vec![response(payload, STATUS_SUCCESS)]);
+        assert_eq!(
+            Client.read_data_object(&connector, object.tag()).unwrap(),
+            value
+        );
+        assert_eq!(
+            connector.commands.borrow().as_slice(),
+            [[0, 0xca, 0, outer, 0]]
+        );
+    }
+    for invalid in [
+        b"\x65\x00".as_slice(),
+        b"\x65\x04\x5f\x2d\x02x",
+        b"\x5f\x2d\x02de",
+    ] {
+        let connector = ScriptedConnector::new(vec![response(invalid, STATUS_SUCCESS)]);
+        assert!(
+            Client
+                .read_data_object(&connector, DataObject::Language.tag())
+                .is_err()
+        );
+    }
+}
+
+#[test]
 fn data_object_commands_cover_even_odd_and_repeated_objects() {
     let connector = ScriptedConnector::new(vec![
         response(&[0xaa], STATUS_SUCCESS),

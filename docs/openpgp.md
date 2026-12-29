@@ -118,7 +118,11 @@ extension continue to expose only the three standard key references.
 Readable cardholder, private-use, fingerprint, CA-fingerprint, and key
 generation-time data objects are exposed as read-only `CKO_DATA` objects.
 Their OpenPGP tag is returned in `CKA_OBJECT_ID`, and `CKA_VALUE` is fetched
-from the applet only when first requested.
+from the applet only when first requested. The client extracts name, language
+and sex from the cardholder template (`65`), and fingerprints, CA fingerprints
+and generation times from `6E/73`. Direct GET DATA for these fields returns
+`6B00` on the YubiKey 5C Nano (5.7.4) and the embedded virtual YubiKey.
+Login, URL and private-use objects use direct GET DATA.
 
 Key Information (`DE`) distinguishes empty, device-generated, and imported
 keys. Device-generated keys report `CKA_LOCAL=true` and their corresponding

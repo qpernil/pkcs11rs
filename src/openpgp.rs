@@ -937,6 +937,26 @@ impl Client {
         Ok(response)
     }
 
+    /// Read a PKCS #11 data object using the templates exposed by YubiKey.
+    pub(crate) fn read_data_object(
+        &self,
+        connector: &dyn Connector,
+        tag: u16,
+    ) -> Result<Vec<u8>, Error> {
+        let fields = match tag {
+            0x5b | 0x5f2d | 0x5f35 => {
+                let data = self.get_data(connector, DataObject::CardholderRelatedData.tag())?;
+                tlv_value(0x65, &data)?
+            }
+            0xc5 | 0xc6 | 0xcd => {
+                let data = self.get_data(connector, DataObject::ApplicationRelatedData.tag())?;
+                tlv_value(0x73, &tlv_value(0x6e, &data)?)?
+            }
+            _ => return self.get_data(connector, tag),
+        };
+        tlv_value(u32::from(tag), &fields)
+    }
+
     pub(crate) fn get_data(&self, connector: &dyn Connector, tag: u16) -> Result<Vec<u8>, Error> {
         self.transmit(
             connector,

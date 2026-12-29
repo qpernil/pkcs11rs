@@ -1891,7 +1891,9 @@ impl TokenObject {
                     cache,
                 } => {
                     let cache = lazy_bytes(cache, || {
-                        OpenPgpClient.get_data(connector.as_ref(), *tag).ok()
+                        OpenPgpClient
+                            .read_data_object(connector.as_ref(), *tag)
+                            .ok()
                     });
                     return Some(AttributeValue::Cached(Ref::map(cache, |value| {
                         value.value().map_or(&[][..], Vec::as_slice)

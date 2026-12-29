@@ -148,6 +148,11 @@ registration, derivation, and signing mechanisms described in
 imported with `C_CreateObject` from a cooperating RP's saved browser result;
 see [browser/server import](preview-sign.md#browser-server-registration-import).
 
+The default embedded virtual YubiKey advertises `credProtect`, `previewSign`
+and `minPinLength` over CCID. Its `authnrCfg` and `setMinPINLength` options
+are enabled, the minimum PIN length starts at four, and the default profile
+omits the enterprise attestation option (`ep`).
+
 The ignored compatibility test is another local probe:
 
 ```sh
