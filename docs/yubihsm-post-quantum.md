@@ -1,14 +1,13 @@
 # Post-quantum keys on a virtual YubiHSM
 
-PKCS11RS maps PKCS #11 ML-DSA and ML-KEM objects to the virtual YubiHSM wire
-extensions while retaining the same token-object, metadata, capability,
-persistence, and authenticated-session behavior as the existing asymmetric
-keys. Physical YubiHSM firmware does not advertise these virtual algorithms, so
-its slots do not expose or select these mechanisms.
+Virtual YubiHSMs with `firmware-full` support standalone and composite ML-DSA,
+ML-KEM and hybrid KEMs. These keys use the same token objects, metadata,
+permissions, persistence and authenticated sessions as other asymmetric keys.
+Physical YubiHSM slots do not advertise these virtual algorithms.
 
 The mapping is:
 
-| PKCS #11 parameter set | YubiHSM algorithm |
+| Parameter set or construction | YubiHSM algorithm |
 | --- | ---: |
 | ML-DSA-44 | 59 |
 | ML-DSA-65 | 60 |
@@ -19,6 +18,12 @@ The mapping is:
 | MLKEM768-P256 | 65 |
 | MLKEM768-X25519 | 66 |
 | MLKEM1024-P384 | 67 |
+| MLDSA44_P256 | 68 |
+| MLDSA65_P384 | 69 |
+| MLDSA87_P384 | 70 |
+| MLDSA44_ED25519 | 71 |
+
+## Standalone ML-DSA and ML-KEM
 
 A device contributes `CKM_ML_DSA_KEY_PAIR_GEN`, `CKM_ML_DSA`, `CKM_HASH_ML_DSA`,
 the ten `CKM_HASH_ML_DSA_<hash>` variants,
@@ -67,6 +72,8 @@ metadata. Public encapsulation defaults to enabled and honors explicit public
 template restrictions independently. Stored native permission overrides are
 ignored; public restrictions remain effective.
 
+## Hybrid KEMs and composite signatures
+
 Algorithms 65–67 implement the exact specification profile in
 [Post-quantum hybrid key exchange](post-quantum-hybrid-key-exchange.md).
 The protocol provides `EncapsulateHybridKem` (`0x10`), `DecapsulateHybridKem` (`0x11`),
@@ -77,8 +84,8 @@ encoding. Their construction-specific mechanisms appear only when the device
 reports the corresponding algorithm, so physical YubiHSM firmware retains its
 ordinary mechanism surface.
 
-RFC 10073 composite signatures use inseparable ML-DSA keys paired with ECDSA
-or Ed25519 through the
-[Composite ML-DSA extension](post-quantum-hybrid-signatures.md), including its
-standard public/private encodings, context/hedging rules and virtual-device
-algorithm and signing mappings.
+Algorithms 68–71 pair ML-DSA with ECDSA or Ed25519 in one inseparable key.
+The provider streams the message into the suite's hash and sends the digest
+and context to `SignCompositeMlDsa` (`0x12`, capability `0x3f`). Both components
+sign inside the HSM. See [Composite ML-DSA](post-quantum-hybrid-signatures.md)
+for the RFC 10073 encodings, hash selection and request layout.

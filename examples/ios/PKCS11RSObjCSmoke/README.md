@@ -103,9 +103,7 @@ iOS protected authentication path.
 
 The first run creates a persistent credential and signing seed on hardware and
 saves its registration and derived ticket in the app's token-storage directory.
-Later refreshes and app relaunches reuse the derived key. Physical PIV slots
-receive public inventory and mechanism reports without automatic factory login
-or provisioning.
+Later refreshes and app relaunches reuse the derived key.
 
 The platform-credential button exercises the same idempotent lifecycle as the
 Swift app: bootstrap login, provision or repair every present YubiHSM, logout,

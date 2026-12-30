@@ -56,11 +56,11 @@ For each component's purpose and use cases, see
 
 ## Feature map
 
-The short version is that one PKCS #11 module can present YubiKey applets,
+One PKCS #11 module can present YubiKey applets,
 local and remote YubiHSMs, FIDO authenticators, and full software tokens through
-the same ABI. The implementation is deliberately capability-driven: hardware
-and firmware determine native token capabilities, merged with the common
-software mechanism list for session keys.
+the same ABI. Each device slot combines its native capabilities with the
+[software operations that complement them](docs/architecture.md#shared-software-session-objects-and-mechanism-discovery).
+Named software slots expose the full software mechanism set.
 
 ### Standards and provider architecture
 
@@ -78,9 +78,6 @@ software mechanism list for session keys.
 - Canonical names for mechanisms, return values, object classes, key types,
   attributes, and profiles, exposed through small C helper functions. See
   [Vendor extensions](docs/extensions.md).
-- Virtual YubiHSM slots can expose protected
-  [ML-DSA and ML-KEM keys](docs/yubihsm-post-quantum.md) when the device
-  advertises the corresponding virtual key algorithms.
 
 ### YubiKey applications
 
@@ -115,7 +112,7 @@ software mechanism list for session keys.
   changes, resident-credential inventory, and public-key metadata. See
   [FIDO2 support](docs/fido2.md).
 - A one-shot GetAssertion signing mechanism after context-specific PIN login.
-  See [FIDO2 signing](docs/fido2.md).
+  See [FIDO2 signing](docs/fido2.md#getassertion-signing).
 - An opt-in **previewSign** lifecycle with registration, offline key derivation,
   persistent protocol metadata, and hardware signing on devices that advertise
   the extension. See [previewSign](docs/preview-sign.md).
@@ -136,6 +133,10 @@ software mechanism list for session keys.
   objects, AES-CCM wrapping, RSA wrapping, public RSA wrap keys, and canonical
   PKCS #11 metadata. See
   [YubiHSM objects and mechanisms](docs/yubihsm-auth.md#slot-layout).
+- Virtual YubiHSMs with `firmware-full` advertise
+  [ML-DSA, Composite ML-DSA, ML-KEM and hybrid KEMs](docs/yubihsm-post-quantum.md).
+  All three deployment profiles support
+  [P-256 and RSA attestation signers](docs/yubihsm-auth.md#virtual-yubihsm-attestation).
 - Public-key projection can recover an independent public object from a private
   key, including persistent YubiHSM public objects. See the
   [public-key projection extension](docs/extensions.md#public-key-projection).
@@ -171,10 +172,10 @@ software mechanism list for session keys.
 
 ### Software tokens and shared crypto core
 
-- Explicitly configured named software slots support RSA; ordinary EC curves;
-  Ed25519 and Ed448; X25519 and X448; ML-DSA and ML-KEM; AES, HMAC,
-  generic-secret, and legacy 3DES keys. See
-  [Named software slots](docs/software.md).
+- [Named software slots](docs/software.md) support RSA, ordinary EC curves,
+  Ed25519 and Ed448, X25519 and X448, AES, HMAC, generic-secret and legacy
+  3DES keys. They also support ML-DSA, Composite ML-DSA, ML-KEM, hybrid KEMs
+  and all twelve [SLH-DSA parameter sets](docs/software.md#slh-dsa-parameters-and-key-attributes).
 - Parsed runtime keys are retained after generation, import, or restore.
   Parsing and key expansion occur at those boundaries; repeated use performs
   only the requested cryptographic operation.
@@ -202,7 +203,8 @@ software mechanism list for session keys.
   persistent runtime to the connector registry; USB, I2C, and embedded
   frontends therefore share atomic state updates, mutation ordering, and
   ownership locks. See
-  [Embedded virtual YubiHSMs](docs/connector.md#embedded-virtual-yubihsms).
+  [Embedded virtual YubiHSMs](docs/connector.md#embedded-virtual-yubihsms)
+  and the [Raspberry Pi deployment guide](deployment/raspberrypi-1/README.md).
 
 ### Apple integration, tools, and validation
 
@@ -212,7 +214,7 @@ software mechanism list for session keys.
   transport callback. See [iOS integration](docs/ios-integration.md).
 - Checked-in [Swift](examples/ios/PKCS11RSPhoneSmoke) and
   [Objective-C](examples/ios/PKCS11RSObjCSmoke) smoke apps exercise discovery,
-  the same embedded PIV and FIDO2 workflows, post-quantum operations,
+  PIV and FIDO2 over USB CCID or NFC, post-quantum operations,
   automatic YubiHSM login, and idempotent platform-credential provisioning.
 - `pkcs11rs-tool` authors and validates canonical certificate bundles and
   manages Apple Secure Enclave and Windows TPM platform credentials. See
@@ -540,11 +542,16 @@ rendering its object inventory. Parallel helpers provide canonical `CKM_*`,
 `CKR_*`, `CKA_*`, and `CKP_*` names for mechanisms, return values, attribute
 types, and profile IDs. Deprecated aliases resolve to their current canonical
 names, and every returned string remains owned by the library for the lifetime
-of the process. Each refresh reports ML-DSA and ML-KEM advertisement and
-`CKF_HW` state on every present slot, then generates or reuses and exercises the
-corresponding persistent PQC keypairs wherever the required mechanisms are
-available. On supported hardware FIDO2 slots it creates and persists a previewSign
-ARKG-P256 registration and derived-key chain on the first refresh; subsequent
+of the process.
+
+The Swift and Objective-C apps match each slot's advertised mechanisms to the
+[shared PQC profiles](examples/ios/SmokePQCProfiles.h). Each refresh uses
+fresh session keypairs on the in-memory software slot. On devices, the apps
+reuse matching token keys or attempt generation at empty IDs. PIV USER
+login alone cannot authorize key generation.
+
+On supported hardware FIDO2 slots both apps create and persist a previewSign
+ARKG-P256 registration and derived-key chain on the first refresh. Subsequent
 refreshes request a new authenticator signature and verify it through the
 projected public key and ordinary `CKM_ECDSA` without recreating the
 credential. The physical smoke-test YubiKey uses prototype FIDO2 PIN `123456`
@@ -1452,17 +1459,20 @@ management key and PIN, and YubiHSM authentication key `0001` with password
 slot, management key, and PIN with `PKCS11RS_TEST_PIV_X25519_CKA_ID`,
 `PKCS11RS_TEST_PIV_MANAGEMENT_KEY`, and `PKCS11RS_TEST_PIV_PIN`.
 
+### Post-quantum tests and known-answer vectors
+
 Published cryptographic KATs run offline in `software-key-core` and are also
 required by this repository's CI:
 
 ```console
-cargo test --release --manifest-path ../software-key-core/Cargo.toml --locked kat_
+cargo test --release --manifest-path ../software-key-core/Cargo.toml --locked --features slh-dsa kat_
 ```
 
 The [coverage inventory](https://github.com/qpernil/software-key-core/blob/main/docs/known-answer-tests.md)
 includes FIPS 203/204 for all ML-KEM/ML-DSA parameter sets, NIST hash and
 Triple-DES vectors, and Wycheproof RSA, ECDSA, EdDSA, ECDH, Montgomery,
-HMAC/HKDF and AES corpora. Provider tests separately exercise mechanism
+HMAC/HKDF and AES corpora. The `slh-dsa` feature adds a FIPS 205
+HashSLH-DSA signature vector. Provider tests separately exercise mechanism
 parameters, direct/multipart equivalence, hash-state lifetime and embedded
 PIV/YubiHSM signing transports.
 
@@ -1470,7 +1480,9 @@ CI runs the `pqc_matrix` provider suite in release builds across software
 slots, virtual PIV APDUs and the virtual YubiHSM secure channel. Debug runs
 include focused key-validation regression tests and skip the full matrix.
 
-Coverage on each backend includes the following cases.
+The [13 profiles](src/tests/pqc_matrix.rs) shared by all three backends cover
+the following cases. Software-only SLH-DSA has a
+[separate test suite](src/tests/slh_dsa.rs).
 
 - ML-DSA-44/65/87 with pure signing, every supported client-prehashed
   `CKM_HASH_ML_DSA` hash and all ten hash-specific signing mechanisms
@@ -1503,6 +1515,8 @@ the same full matrix through HTTP and the authenticated secure channel. CI also
 requires the virtual YubiKey core's persisted credential/assertion test for all
 three FIDO ML-DSA variants.
 
+#### Testing a deployed virtual YubiHSM
+
 The ignored `pqc_matrix_deployed_yubihsm` test runs this matrix against an
 explicitly selected lab HSM. Set `PKCS11RS_PQC_SERIAL` and
 `PKCS11RS_PQC_ENDPOINT` (an HTTP URL or `usb`). Set `PKCS11RS_PQC_AUTH_URI` to
@@ -1512,10 +1526,10 @@ Secure Enclave authentication requires a test executable in a signed app
 container with the provisioning identity's Keychain access group; an unsigned
 Cargo test process cannot access that identity. The runner authorizes the
 platform source with an empty PIN before authenticating the HSM. It refuses
-to overwrite existing object IDs and deletes both temporary public and private
-device objects on completion or assertion failure. The twelve object IDs start
-at hexadecimal `7e40`; set `PKCS11RS_PQC_ID_BASE` to another hexadecimal base
-when that range is occupied. Existing objects are preserved.
+to overwrite existing object IDs. Reserve **13 consecutive IDs**. The default
+range is `0x7e40`–`0x7e4c`. Set `PKCS11RS_PQC_ID_BASE` to select a different
+hexadecimal base. The runner deletes temporary public and private objects on completion
+and attempts cleanup if an assertion fails.
 
 ```console
 PKCS11RS_PQC_SERIAL=12345678 PKCS11RS_PQC_ENDPOINT=usb \
@@ -1523,12 +1537,13 @@ PKCS11RS_PQC_SERIAL=12345678 PKCS11RS_PQC_ENDPOINT=usb \
   pqc_matrix_deployed_yubihsm -- --ignored --nocapture --test-threads=1
 ```
 
-The full twelve-profile release matrix passes on the
-[connector-embedded virtual YubiHSM](docs/post-quantum-hybrid-signatures.md#deployed-pqc-matrix)
-(`99000001`, HTTP). Standalone PQC and hybrid KEMs also pass on the
-virtual YubiHSM USB gadget (`12345678`) and the two I2C virtual YubiHSMs
-(`24000001` and `25000002`). The I2C results cover single-target operation.
-See [I2C qualification and limits](docs/i2c-stability.md#pqc-provider-qualification).
+When testing a deployed virtual HSM, use matching client and firmware builds
+for the [ML-DSA signing request](docs/yubihsm-post-quantum.md). The
+[historical connector results](docs/post-quantum-hybrid-signatures.md#historical-deployment-qualification)
+and [single-target I2C results](docs/i2c-stability.md#pqc-provider-qualification)
+cover earlier versions of the matrix.
+
+### Synthetic ABI slots
 
 The `abi-tests` Cargo feature adds synthetic slots used by the test suite. It
 is not intended for a normal module build.
@@ -1626,7 +1641,7 @@ Whole-device `state.cbor` files are not imported; explicitly clear previous
 virtual-device state when replacing that layout, and preserve state on ordinary
 updates.
 The device begins without resident credentials. Tests can create a
-deterministic resident credential through previewSign registration and then
+resident credential through previewSign registration and then
 exercise credential-management enumeration, RP-bound
 context-specific login, a genuine ES256 GetAssertion response, and verification
 through its projected public key. It also implements the complete experimental

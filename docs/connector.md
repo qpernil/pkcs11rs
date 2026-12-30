@@ -181,6 +181,12 @@ wrapping. Each feature also enables the embedded persistent runtime. Cargo
 feature-union builds, including `--all-features`, resolve to the most capable
 selected profile.
 
+All three deployment profiles support [virtual YubiHSM attestation](yubihsm-auth.md#virtual-yubihsm-attestation)
+with P-256 and RSA signers. For `firmware-full` deployments, keep the client
+and embedded core compatible with the [ML-DSA request format](yubihsm-post-quantum.md).
+The connector embeds the core at build time. Updating a sibling checkout
+alone leaves the running firmware unchanged.
+
 Each `--virtual-yubihsm SERIAL=STATE_DIRECTORY` argument adds one independent
 device. For example, this starts two virtual devices and deliberately disables
 physical USB discovery:
@@ -198,6 +204,16 @@ a factory-default YubiHSM. The state filename is `yubihsm-SERIAL.cbor`, with a
 persistent `yubihsm-SERIAL.lock` sidecar preventing simultaneous connector and
 USB-worker ownership. Do not point two configured processes at the same state
 file.
+
+**Protect the state directory and its backups.** The CBOR image contains
+unencrypted private keys and Authentication Keys. On graceful shutdown the
+connector clears volatile sessions and flushes pending writes before releasing
+the lock. A remaining `.lock` file alone does not indicate an active owner.
+
+Each embedded device defaults to [256 object records and 1,024 pages of
+126 bytes](yubihsm-storage-capacity.md). The
+`--virtual-yubihsm-unlimited-storage` option disables both limits for every
+embedded device in the process.
 
 The same arguments can be retained when switching binaries by recompilation:
 
@@ -247,18 +263,11 @@ shared runtime's state locking and file syncing therefore never block a Tokio
 runtime worker. A received mutation is completed and accounted for even if its
 HTTP requester is cancelled before receiving the reply.
 
-Configure an instance by repeating
-`--virtual-yubihsm SERIAL=STATE_DIRECTORY`. Embedded instances use distinct
-absolute state directories and serials. The common persistence policy is
-selected with `--virtual-yubihsm-persistence batched|immediate`; batching uses
-a 500 ms maximum delay unless changed with
-`--virtual-yubihsm-batch-delay-ms`. The core runtime acquires the same
-persistent sidecar lock used by the USB and I2C frontends before restoring
-state and releases it only after graceful persistence shutdown. This allows the
-same virtual device state to move between frontends across separate runs, but
-forbids simultaneous ownership. The shared lock guard releases the kernel lock
-explicitly after the final flush, so descriptors inherited during subprocess
-creation cannot keep a stopped instance's state locked.
+The core runtime acquires the same sidecar lock as the USB and I2C frontends
+before restoring state. This lets a virtual device move between frontends
+across separate runs. The lock guard releases the kernel lock explicitly
+after the final flush so inherited descriptors cannot keep a stopped
+instance's state locked.
 
 All virtual-HSM command, crypto, and durable-state dependencies are optional.
 A connector compiled without the feature still parses these options, logs that

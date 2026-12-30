@@ -288,6 +288,8 @@ credential management returns the RP ID, the private object has `CKA_SIGN=true`,
 projection remains non-operational because GetAssertion cannot be addressed
 safely.
 
+### GetAssertion signing
+
 `CKM_PKCS11RS_FIDO_ASSERTION` deliberately returns the exact successful CTAP
 GetAssertion response CBOR, not only its signature field. The `C_Sign` input
 must be the 32-byte `clientDataHash`. After `C_SignInit`, the application must

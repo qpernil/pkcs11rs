@@ -258,8 +258,10 @@ PQC operations run after the authentication already available to the app.
 YubiHSMs use the authenticated wildcard-login session described below. The
 Secure Enclave uses its no-secret USER login. PIV and OpenPGP use their factory
 USER PIN for inventory login; this does not provide SO/admin authorization for
-native key generation or provisioning. Physical PIV slots expose no native PQC
-mechanisms and therefore receive inventory and mechanism reports only.
+native key generation or provisioning. The provider enables standalone
+ML-DSA and ML-KEM on physical PIV firmware 6.0.0 or later. Physical PQC
+qualification is pending. Composite signatures and hybrid KEMs require
+the [virtual PIV extensions](../../../docs/piv.md#virtual-piv-extensions).
 Other slots use an authenticated retained session when one exists and otherwise
 an ordinary read/write session. A provider that advertises a mechanism but rejects
 key generation or use because authentication, authorization, templates, or the

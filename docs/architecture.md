@@ -70,8 +70,8 @@ their respective device protocols; they are not dependencies of the provider.
 The upstream [RustCrypto/signatures](https://github.com/RustCrypto/signatures)
 repository supplies the ML-DSA implementation used by software-key-core and
 pkcs11rs validation, including row-allocated matrices that limit stack usage.
-The dependency uses the crates.io 0.1.2 release, which includes the matrix
-allocation fix. The shared core's tests qualify all three parameter sets on
+The workspace [lockfile](../Cargo.lock) selects the crates.io release of
+`ml-dsa`. The shared core's tests qualify all three parameter sets on
 512 KiB stacks in debug and release builds. Expanded-key import validation belongs to
 [software-key-core](https://github.com/qpernil/software-key-core/blob/main/docs/ml-dsa-key-validation.md)
 and uses the dependency's existing public API. This is a cryptographic
@@ -145,6 +145,12 @@ MODULE_CONTEXT: RwLock<Option<ModuleContext>>
         │               └── sign/verify operation
         └── session handle -> owning slot ID
 ```
+
+The [context modules](../src/context/) handle initialization, CCID discovery,
+slot reconciliation and per-slot state. The [YubiHSM backend](../src/backend/yubihsm/)
+separates authentication, discovery, caching, metadata, object projection
+and persistence. The [provider tests](../src/tests/) group API coverage by
+mechanism and device behavior.
 
 ## Shared software session objects and mechanism discovery
 
@@ -477,16 +483,29 @@ and short-buffer calls inspect the algorithm's fixed digest size without
 updating or finalizing the hash. They leave the operation available for a later
 output call or further multipart input.
 
-Signing and verification updates share input validation and terminate their
-operation on any update error. An update, including an empty one, selects
-multipart mode; completion uses `C_SignFinal` or `C_VerifyFinal`. Single-part
+Signing and verification updates share input validation. An accepted update,
+including an empty one, selects multipart mode. Complete the operation with
+`C_SignFinal`, `C_VerifyFinal` or, when the signature was supplied at
+initialization, `C_VerifySignatureFinal`. Single-part
 completion after an update returns `CKR_OPERATION_ACTIVE` and terminates the
 operation. Null and misaligned output-length pointers are terminal argument
 errors for signing, digests, and ciphers; cleanup affects only the selected
 operation. Fixed-size signature length queries and short-buffer calls inspect
 key and mechanism metadata without cloning the operation or hashing its input.
-FIDO assertions retain their one-shot authorization and completed-result retry
-semantics; an assertion may be needed to determine its output size.
+
+For software, PIV and virtual YubiHSM keys, the provider streams pure
+[ML-DSA](piv.md#streaming-ml-dsa-through-external-μ) into the 64-byte
+representative μ. Hash-specific ML-DSA and [composite signatures](post-quantum-hybrid-signatures.md)
+stream the selected hash. Pure [SLH-DSA](software.md#slh-dsa-parameters-and-key-attributes)
+buffers the message and requires the signature-first `C_VerifySignature*`
+interface for multipart verification. Generic `CKM_HASH_ML_DSA` and
+`CKM_HASH_SLH_DSA` take a caller-supplied digest in a single part.
+
+For [FIDO assertions](fido2.md#getassertion-signing), a size query returns
+the response upper bound without consuming authorization. Executing the
+assertion consumes authorization even if the response does not fit. The
+provider discards that response and requires fresh context-specific login
+before a retry.
 
 Common secret composition calculates sensitivity, extractability, and history
 inheritance once before choosing native or software execution. Both paths use

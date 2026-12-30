@@ -891,13 +891,35 @@ same serial is read again before its key is projected. Other YubiHSM objects
 retain their configured labels; an empty hardware label receives a deterministic
 description containing its object type and decimal ID.
 
-Generated YubiHSM asymmetric keys also expose a non-token X.509 attestation
+### Generated-key attestation
+
+Generated YubiHSM asymmetric keys expose a non-token X.509 attestation
 certificate object with the same `CKA_ID`. The certificate is requested from
 the HSM only when a certificate-derived attribute such as `CKA_VALUE` or
-`CKA_SUBJECT` is read, then cached per slot and key generation. Imported keys
-do not expose this object because the YubiHSM cannot attest imported key
-material. The authentication key used for login must grant the
+`CKA_SUBJECT` is read, then cached per slot and key generation. The provider
+passes the generated key as the target and selects the built-in signer
+(attesting ID `0`). Imported keys do not expose this object because the
+YubiHSM cannot attest imported key material. The authentication key used
+for login must grant the
 `sign-attestation-certificate` capability for the lazy read to succeed.
+
+### Virtual YubiHSM attestation
+
+The [virtual device](https://github.com/qpernil/virtual-yubihsm#key-attestation)
+uses P-256 for its built-in signer. For a user-selected signer,
+`SignAttestationCertificate` supports P-256 with ECDSA or RSA-2048, RSA-3072
+and RSA-4096 with PKCS #1 v1.5. Both use SHA-256. The signer must have the
+`sign-attestation-certificate` capability. The issued certificate identifies
+the target key and carries its public key and metadata.
+
+For [explicit device enrollment](#asymmetric-device-key-trust),
+`PKCS11RS_YubiHsmEnrollDeviceAttestation` selects the internal P-256 device
+key as the target (target ID `0`) and the supplied key ID as the signer.
+Provide a matching, readable X.509 opaque object at the signer's ID. The
+virtual device uses its subject as the issuer and copies its validity period.
+The raw command can issue a certificate without that object, but enrollment
+needs it to verify the signature. The virtual signer has no Yubico factory
+chain.
 
 ## YubiHSM Auth administration
 

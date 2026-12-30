@@ -266,12 +266,14 @@ the excluded interrupted run.
 
 ## PQC provider qualification
 
-The deployed `pqc_matrix_deployed_yubihsm` suite passes single-target baselines
-on both I2C targets through build-host's connector. Concurrent shared-bus operation
-remains unqualified. The suite uses the existing Secure Enclave `reserve`
-credential and Authentication Key `1003`, without changing credentials or
-discovery-role permissions. The signed macOS test host has the credential's Keychain access
-group; local hardware discovery is disabled.
+The nine-profile version of `pqc_matrix_deployed_yubihsm` passed single-target
+baselines on both I2C targets through build-host's connector. These results
+do not qualify concurrent shared-bus operation, composite signatures or the
+current [external μ request](yubihsm-post-quantum.md). The runs used the
+existing Secure Enclave `reserve` credential and Authentication Key `1003`
+without changing credentials or discovery-role permissions. The signed macOS
+test host had the credential's Keychain access group and disabled local
+hardware discovery.
 
 Coverage includes ML-DSA-44/65/87, ML-KEM-512/768/1024, and the three concrete
 hybrid KEMs (`MLKEM768-P256`, `MLKEM768-X25519`, `MLKEM1024-P384`). The matrix
@@ -280,8 +282,9 @@ contexts and hedging, signature rejection, KEM buffer retries, secret agreement,
 invalid ciphertexts, and mismatched hybrid constructions. Standalone expanded-key
 import tests remain separate from this deployed matrix.
 
-The fixture refuses occupied IDs in `7e40`–`7e48` and removes its temporary
-public and private objects. Read-only inventory comparisons verify preservation
+The recorded runs used IDs `7e40`–`7e48` and removed their temporary public
+and private objects. The [current matrix](../README.md#testing-a-deployed-virtual-yubihsm)
+requires 13 consecutive free IDs. Read-only inventory comparisons verify preservation
 of all existing objects. The fair-acquisition validation restores the current
 99/21-object inventories. The earlier [qualification record](i2c-pqc-qualification.json)
 retains the original 56/17-object snapshots, construction coverage and transport

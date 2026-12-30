@@ -379,8 +379,14 @@ its last owner is dropped. This does not change persisted key encodings.
 - ML-DSA: FIPS 204 parameter sets ML-DSA-44, ML-DSA-65, and ML-DSA-87;
   key-pair generation plus pure and prehashed signing and verification with
   optional context and deterministic or hedged signing.
+- [Composite ML-DSA](post-quantum-hybrid-signatures.md) pairs ML-DSA with
+  ECDSA or Ed25519 in four RFC 10073 suites.
+- [SLH-DSA](#slh-dsa-parameters-and-key-attributes) supports all twelve
+  FIPS 205 parameter sets for pure and prehashed signing and verification.
 - ML-KEM: FIPS 203 parameter sets ML-KEM-512, ML-KEM-768, and ML-KEM-1024;
   key-pair generation plus PKCS #11 3.2 encapsulation and decapsulation.
+- [Hybrid KEMs](#concrete-hybrid-kems) combine ML-KEM with P-256, X25519
+  or P-384.
 - AES: 128, 192, and 256-bit keys with ECB, CBC, CBC-PAD, CTR, CCM, GCM,
   AES-KW, AES-KWP, CMAC, CMAC-GENERAL, and GMAC.
 - Legacy 3DES: three-key 24-byte keys with ECB, CBC, and CBC-PAD. This is a
@@ -495,8 +501,8 @@ For a hashed mechanism, `hashAlg` must match the mechanism's message hash;
 | SHA-1, SHA-2, and SHA-3 digest mechanisms | 0 | `CKF_DIGEST` |
 
 The numeric range is the envelope representable by `C_GetMechanismInfo`;
-`CKA_EC_PARAMS` selects and validates the exact named curve. For ML-DSA and
-ML-KEM, the range is the encoded public-key size and `CKA_PARAMETER_SET`
+`CKA_EC_PARAMS` selects and validates the exact named curve. For ML-DSA,
+SLH-DSA and ML-KEM, the range is the encoded public-key size and `CKA_PARAMETER_SET`
 selects the exact parameter set.
 
 ### ML-DSA parameters and key attributes

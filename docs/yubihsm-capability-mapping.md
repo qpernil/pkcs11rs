@@ -73,6 +73,7 @@ Flags that do not apply to the native object type do not grant capabilities.
 | ML-DSA extension | `SIGN` | `3a` |
 | ML-KEM extension | `ENCAPSULATE` / `DECAPSULATE` | `3b` / `3c` |
 | Hybrid KEM extension | `ENCAPSULATE` / `DECAPSULATE` | `3d` / `3e` |
+| Composite ML-DSA extension | `SIGN` | `3f` sign-composite-ml-dsa |
 
 In the reverse direction, either bit of a default pair is sufficient for the
 corresponding broad usage flag. Individual mechanisms still require their own
@@ -108,6 +109,7 @@ All names in the mechanism column have the `CKM_` prefix unless stated otherwise
 | ML-DSA, HashML-DSA and hash-specific variants | Sign | `3a` |
 | `ML_KEM` | Decapsulate | `3c` |
 | Construction-specific hybrid KEM mechanisms | Decapsulate | `3e` |
+| [Composite ML-DSA mechanisms](post-quantum-hybrid-signatures.md) | Sign | `3f` |
 
 Protected derivation and post-quantum bits require the corresponding virtual
 firmware extensions. See [capability layers](yubihsm-capability-layers.md) and
@@ -130,9 +132,10 @@ Examples of the resulting granularity:
 
 ## Independent public objects
 
-Projected public permissions default to all implemented operations for the key
-algorithm: RSA verification and encryption; EC, Edwards and ML-DSA verification;
-and ML-KEM/hybrid KEM encapsulation. Montgomery public keys provide public material
+Projected public keys allow all implemented public operations by default.
+RSA keys allow verification and encryption. EC, Edwards, ML-DSA and Composite
+ML-DSA keys allow verification. ML-KEM and hybrid KEM keys allow encapsulation.
+Montgomery public keys provide public material
 but have no operation permission of their own. Slot mechanism advertisement still
 bounds what applications can invoke. Public operations execute locally from public
 material, including KEM encapsulation; no private signing, decryption, or

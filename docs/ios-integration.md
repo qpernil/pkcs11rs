@@ -135,7 +135,7 @@ and remote connector requests can take noticeable time. Run calls on a serial
 background queue or another executor that keeps blocking work away from the
 main UI thread.
 
-With allocation enabled, the pinned ML-DSA dependency stores its private
+With allocation enabled, the ML-DSA dependency stores its private
 matrices as `MaybeBox` rows. Sampling and cloning avoid a full inline matrix;
 the public lattice types and constructors are unchanged. Other vectors and
 intermediate values still use stack space. Private-key generation and import,
@@ -310,40 +310,52 @@ are deliberately prototype-only.
 
 ## Example applications
 
-Two checked-in UIKit applications use the same XCFramework and direct C ABI:
+The Swift and Objective-C UIKit examples use the same XCFramework and direct
+C ABI. Both run [shared PQC profiles](../examples/ios/SmokePQCProfiles.h)
+selected by each slot's mechanisms, flags and key sizes. The software slot
+uses fresh session keys on every refresh. Device slots reuse matching token
+keys or attempt generation at empty IDs with the available authorization.
 
-- [Swift iPhone smoke test](../examples/ios/PKCS11RSPhoneSmoke/README.md) and
-  [Objective-C smoke test](../examples/ios/PKCS11RSObjCSmoke/README.md) exercise
-  the same direct C ABI, initialization profile, slot order, authentication
-  sequence, and functional coverage. Both configure host token storage and an
-  in-memory software slot. Refresh discovers the software slot, the Secure
-  Enclave host slot, the configured remote YubiHSM, and available USB CCID or
-  NFC YubiKeys. The apps summarize advertised PQC families per slot. Each slot
-  groups its DSA and KEM results after the authenticated object list when available.
-  Both apps exercise hardware FIDO2 previewSign when its mechanisms are
-  advertised. The physical smoke-test YubiKey uses explicit
-  prototype PIN `123456` for USER and fresh context-specific logins. Mutable
-  PIN buffers are erased after each call; the module does not cache PINs.
-  Failures after successful advertisement remain visible so the
-  report qualifies implementation as well as discovery. Both examples cover
-  YubiHSM Auth matching and login, object inventory, debug Unified Logging,
-  platform-credential lifecycle, and long-lived application behavior. The test
-  apps attempt one factory USER-PIN (`123456`) login per Refresh for PIV and
-  OpenPGP, report configured secure-channel diagnostics, and add an authenticated
-  listing on success. PIN buffers are erased and rejected PINs are not retried
-  during that Refresh. These inventory logins provide no SO/admin authorization.
-  OATH credentials appear in the same inventory with standard or extended key
-  types, hash names, and allowed signing mechanisms. OATH credential objects
-  appear only in the authenticated inventory. The apps attempt an explicit
-  empty-PIN USER login for the passwordless test application, report
-  secure-channel diagnostics on success, and report when an application access
-  password is required. Inventory reads do not generate OATH codes or advance
-  HOTP counters. The shared
-  [persistent OATH sample set](../examples/ios/PKCS11RSPhoneSmoke/README.md#persistent-oath-samples)
-  covers HOTP and TOTP with SHA1, SHA256, and SHA512. The
-  first explicit refresh starts slot discovery, so NFC UI is not presented
-  automatically at launch. The two bundle identifiers use independent
-  platform credentials and YubiHSM Authentication Key IDs.
+The signature tests sign a message in 256 parts and verify it in 512 parts.
+Generic prehash mechanisms take a single SHA-256 digest instead. For pure
+[SLH-DSA](software.md#slh-dsa-parameters-and-key-attributes), the apps supply
+the signature at `C_VerifySignatureInit`. The provider buffers the message.
+The KEM tests compare the encapsulated and decapsulated secrets.
+
+### Smoke app configuration and login
+
+The [Swift iPhone smoke test](../examples/ios/PKCS11RSPhoneSmoke/README.md)
+and [Objective-C smoke test](../examples/ios/PKCS11RSObjCSmoke/README.md)
+configure host token storage and an in-memory software slot. The first
+explicit Refresh starts discovery of the software slot, Secure Enclave,
+remote YubiHSMs and available USB CCID or NFC YubiKeys. Launching the app
+alone does not present NFC UI.
+
+Use dedicated test devices. Both apps erase mutable PIN buffers after each
+call. The prototype PINs remain in the sample binaries.
+
+- **PIV and OpenPGP** each receive one factory USER PIN (`123456`) attempt
+  per Refresh. The apps report secure-channel diagnostics and list
+  authenticated objects on success. They do not retry a rejected PIN during
+  that Refresh. This login grants no SO or administrator privileges.
+- **FIDO2** runs previewSign when the required mechanisms are advertised.
+  The test YubiKey must have PIN `123456` for USER login and fresh
+  context-specific authorization for each signature.
+- **OATH** receives an empty USER PIN for the passwordless test application.
+  The apps report when a password is required. Authenticated inventory shows
+  key types, hash names and signing mechanisms without generating codes or
+  advancing HOTP counters. The [persistent OATH samples](../examples/ios/PKCS11RSPhoneSmoke/README.md#persistent-oath-samples)
+  cover HOTP and TOTP with SHA1, SHA256 and SHA512.
+- **YubiHSM** tests cover HSM Auth credential matching and login. The two
+  bundle identifiers use independent platform credentials and YubiHSM
+  Authentication Key IDs.
+
+Both apps report DSA and KEM results per slot after the authenticated
+inventory when available. Failures remain visible even when the slot
+advertises the mechanism. Both examples also exercise debug Unified Logging,
+platform-credential lifecycle and long-lived sessions.
+
+### Embedded test profile
 
 Temporary embedded-device qualification uses an isolated persistent virtual
 YubiKey, all six applets, the six public OATH fixtures and a matching SCP11b
@@ -353,15 +365,16 @@ slot are disabled only in that test profile. Swift and Objective-C runs on iOS
 seven OATH rows and complete FIDO previewSign/ECDSA verification. The Swift app
 also passes those checks on a physical iPhone with iOS 27.2. Replacing the embedded
 card key while retaining the pin fails login with `CKR_DEVICE_ERROR` and exposes
-no authenticated OATH inventory. Normal sources and installed test builds are
-restored after qualification; no embedded device or public-key pin is retained
-in the normal app configuration.
+no authenticated OATH inventory. The standard app configuration includes neither an
+embedded device nor a public-key pin.
 
 This profile does not provide PIV administrator authorization: a fresh PIV applet
 therefore reports `CKR_USER_NOT_LOGGED_IN` for PQC key generation after USER login.
 That result does not qualify PIV key generation or the full PQC functional suite.
 The Objective-C physical-device run remains unqualified; simulator checks do
 not establish physical-device coverage.
+
+### Building the examples
 
 Build the XCFramework before opening either Xcode project. Both projects use
 automatic device signing. Select your own development team and configure a
