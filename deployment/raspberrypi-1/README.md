@@ -40,11 +40,15 @@ smoke apps.
 Build on `ubuntu4` from clean, published revisions of the
 [required sibling checkouts](../../README.md#build). The Pis have insufficient
 memory for this Rust build. Use the Linux AArch64 target and select
-`firmware-full` for the embedded HSM.
+`firmware-full` for the embedded HSM. Both Pis use Cortex-A53 r0p4.
+Pass `--fix-cortex-a53-843419` to the linker for every release. The
+instruction sequences affected by this erratum depend on the final
+binary layout.
 
 ```sh
 cargo rustc --locked --release -p pkcs11rs-connector \
-  --features firmware-full --target aarch64-unknown-linux-gnu -- -C strip=symbols
+  --features firmware-full --target aarch64-unknown-linux-gnu -- \
+  -C strip=symbols -C link-arg=-Wl,--fix-cortex-a53-843419
 cd target/aarch64-unknown-linux-gnu/release
 sha256sum pkcs11rs-connector
 ```
