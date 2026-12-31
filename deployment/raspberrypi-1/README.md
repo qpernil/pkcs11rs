@@ -41,14 +41,30 @@ Build on `ubuntu4` from clean, published revisions of the
 [required sibling checkouts](../../README.md#build). The Pis have insufficient
 memory for this Rust build. Use the Linux AArch64 target and select
 `firmware-full` for the embedded HSM. Both Pis use Cortex-A53 r0p4.
-Pass `--fix-cortex-a53-843419` to the linker for every release. The
-instruction sequences affected by this erratum depend on the final
-binary layout.
+
+Run Cargo from this workspace so it loads the [target settings](../../.cargo/config.toml).
+For `aarch64-unknown-linux-gnu`, two independent workarounds apply.
+
+- **835769** — Cargo requests `+fix-cortex-a53-835769` for Rust code compiled
+  for this target, including dependencies. LLVM separates memory accesses
+  from certain 64-bit multiply-accumulate instructions. This does not rewrite
+  precompiled libraries or handwritten assembly. Cargo also sets
+  `CFLAGS_aarch64_unknown_linux_gnu` for C sources built by `ring`. If you
+  override those flags, preserve `-mfix-cortex-a53-835769`.
+- **843419** — The [connector build script](../../crates/pkcs11rs-connector/build.rs)
+  passes `--fix-cortex-a53-843419` to the linker to handle sequences that
+  depend on page layout. Use a GCC or Clang driver with GNU ld or LLD.
+
+`RUSTFLAGS` and `CARGO_ENCODED_RUSTFLAGS` override the Cargo target flags.
+If setting either, include `-Ctarget-feature=+fix-cortex-a53-835769`.
+Rust 1.101 warns that this LLVM feature is unstable but passes it through.
+After toolchain changes, check the compiler arguments with `cargo rustc -vv`
+and verify the generated instructions against
+[Arm's errata notice, pages 20–21](https://documentation-service.arm.com/static/5fa29fddb209f547eebd361d#page=20).
 
 ```sh
 cargo rustc --locked --release -p pkcs11rs-connector \
-  --features firmware-full --target aarch64-unknown-linux-gnu -- \
-  -C strip=symbols -C link-arg=-Wl,--fix-cortex-a53-843419
+  --features firmware-full --target aarch64-unknown-linux-gnu -- -C strip=symbols
 cd target/aarch64-unknown-linux-gnu/release
 sha256sum pkcs11rs-connector
 ```
