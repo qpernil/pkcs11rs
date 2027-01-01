@@ -1,10 +1,2 @@
 [alias]
 xtask = "run --locked --manifest-path xtask/Cargo.toml --target-dir target/xtask --"
-
-# Mitigate Cortex-A53 erratum 835769 in the connector and its Rust dependencies.
-[target.aarch64-unknown-linux-gnu]
-rustflags = ["-Ctarget-feature=+fix-cortex-a53-835769"]
-
-# Cover C code compiled by cc-rs for the connector's ring dependency too.
-[env]
-CFLAGS_aarch64_unknown_linux_gnu = "-mfix-cortex-a53-835769"
