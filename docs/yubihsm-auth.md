@@ -906,20 +906,25 @@ for login must grant the
 ### Virtual YubiHSM attestation
 
 The [virtual device](https://github.com/qpernil/virtual-yubihsm#key-attestation)
-uses P-256 for its built-in signer. For a user-selected signer,
-`SignAttestationCertificate` supports P-256 with ECDSA or RSA-2048, RSA-3072
-and RSA-4096 with PKCS #1 v1.5. Both use SHA-256. The signer must have the
-`sign-attestation-certificate` capability. The issued certificate identifies
-the target key and carries its public key and metadata.
+uses a shared RSA-2048 test key for attesting ID zero. `GetOpaque` at ID zero
+returns the certificate for that key. The test key is public, so the chain
+cannot authenticate a device. It does not chain to the Yubico root required by
+`PKCS11RS_YubiHsmEnrollDeviceYubicoAttestation`.
 
 For [explicit device enrollment](#asymmetric-device-key-trust),
 `PKCS11RS_YubiHsmEnrollDeviceAttestation` selects the internal P-256 device
-key as the target (target ID `0`) and the supplied key ID as the signer.
-Provide a matching, readable X.509 opaque object at the signer's ID. The
-virtual device uses its subject as the issuer and copies its validity period.
-The raw command can issue a certificate without that object, but enrollment
-needs it to verify the signature. The virtual signer has no Yubico factory
-chain.
+key as the target (target ID zero) and the supplied key ID as the signer.
+Nonzero signers require the `sign-attestation-certificate` capability and a
+visible opaque X.509 certificate at the same ID. Its subject becomes the
+issuer and its validity period is copied. Enrollment requires a readable
+certificate whose public key verifies the attestation.
+
+At the device command level, RSA signers use PKCS #1 v1.5 with SHA-256
+and all supported Weierstrass curves use ECDSA with SHA-256. The emulator
+also supports Ed25519 and, with `firmware-full`, Ed448, ML-DSA and composite
+ML-DSA signers. The attesting key selects the signature. The issued
+certificate carries the target public key and metadata, including the
+configured device serial number.
 
 ## YubiHSM Auth administration
 

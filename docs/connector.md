@@ -182,7 +182,9 @@ feature-union builds, including `--all-features`, resolve to the most capable
 selected profile.
 
 All three deployment profiles support [virtual YubiHSM attestation](yubihsm-auth.md#virtual-yubihsm-attestation)
-with P-256 and RSA signers. For `firmware-full` deployments, keep the client
+with a shared RSA-2048 test signer at ID zero and RSA, ECDSA and Ed25519
+user signers. The full profile also supports Ed448, ML-DSA and composite
+ML-DSA signers. For `firmware-full` deployments, keep the client
 and embedded core compatible with the [ML-DSA request format](yubihsm-post-quantum.md).
 The connector embeds the core at build time. Updating a sibling checkout
 alone leaves the running firmware unchanged.

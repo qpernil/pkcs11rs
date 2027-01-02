@@ -136,7 +136,7 @@ Named software slots expose the full software mechanism set.
 - Virtual YubiHSMs with `firmware-full` advertise
   [ML-DSA, Composite ML-DSA, ML-KEM and hybrid KEMs](docs/yubihsm-post-quantum.md).
   All three deployment profiles support
-  [P-256 and RSA attestation signers](docs/yubihsm-auth.md#virtual-yubihsm-attestation).
+  [RSA, ECDSA and Ed25519 attestation signers](docs/yubihsm-auth.md#virtual-yubihsm-attestation).
 - Public-key projection can recover an independent public object from a private
   key, including persistent YubiHSM public objects. See the
   [public-key projection extension](docs/extensions.md#public-key-projection).
